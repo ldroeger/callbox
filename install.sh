@@ -202,12 +202,14 @@ version: "3.8"
 services:
 
   backend:
+    build: ./backend
     container_name: callbox-backend
     ports:
       - "8000:8000"
     volumes:
       - ./data:/app/data
       - ./audio:/app/audio
+      - ./.env:/opt/callbox/.env
       - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
     devices:
       - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
@@ -223,6 +225,7 @@ services:
       - HOTSPOT_IP=${HOTSPOT_IP:-192.168.4.1}
 
   call-engine:
+    build: ./engine
     container_name: callbox-engine
     devices:
       - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
@@ -242,7 +245,8 @@ services:
       - STATUS_INTERVAL_SECONDS=${STATUS_INTERVAL_SECONDS:-15}
 
   frontend:
-      args:
+    build:
+      context: ./frontend
     container_name: callbox-frontend
     ports:
       - "3000:3000"

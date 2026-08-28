@@ -40,15 +40,35 @@ intercepted_call_lines = queue.Queue()
 
 audio_q = queue.Queue()
 
+def _player_cmd(filepath: str, mono: bool = False):
+    """
+    Pick the right player for a file based on its extension.
+    mpg123 only reliably handles MP3; WAV and OGG need their own players
+    (both are installed in the engine image: alsa-utils -> aplay, vorbis-tools -> ogg123).
+    """
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".wav":
+        cmd = ["aplay", "-q"]
+        if mono:
+            cmd += ["-c", "1"]
+        cmd.append(filepath)
+        return cmd
+    if ext == ".ogg":
+        # ogg123 has no simple mono-downmix flag; play as-is.
+        return ["ogg123", "-q", filepath]
+    # Default / ".mp3"
+    cmd = ["mpg123", "-q"]
+    if mono:
+        cmd += ["-m"]  # force mono downmix
+    cmd.append(filepath)
+    return cmd
+
 def audio_worker():
     while True:
         filepath = audio_q.get()
         try:
             print(f"[AUDIO] Playing: {filepath}", flush=True)
-            cmd = ["mpg123", "-q"]
-            if AUDIO_CHANNELS == "mono":
-                cmd += ["-m"]   # force mono downmix
-            cmd.append(filepath)
+            cmd = _player_cmd(filepath, mono=(AUDIO_CHANNELS == "mono"))
             subprocess.run(cmd, timeout=180)
         except Exception as e:
             print(f"[AUDIO] Error: {e}", flush=True)
@@ -184,17 +204,22 @@ def modem_connect():
             time.sleep(5)
 
 def modem_answer():
-    """Answer an incoming call."""
+    """Answer an incoming call.
+    Holds serial_lock so this can't interleave with the status-poll or
+    PIN-handler threads, which also write/read the same UART.
+    """
     try:
-        ser.write(b"ATA\r")
-        time.sleep(1.0)
+        with serial_lock:
+            ser.write(b"ATA\r")
+            time.sleep(1.0)
     except Exception as e:
         print(f"[MODEM] Answer error: {e}", flush=True)
 
 def modem_hangup():
     try:
-        ser.write(b"AT+CHUP\r")
-        time.sleep(0.3)
+        with serial_lock:
+            ser.write(b"AT+CHUP\r")
+            time.sleep(0.3)
     except Exception as e:
         print(f"[MODEM] Hangup error: {e}", flush=True)
 
@@ -232,29 +257,36 @@ def send_at_command(command: str, wait: float = 0.6, read_time: float = 0.8) -> 
 # ─── Call processing ──────────────────────────────────────────────────────────
 
 # Short announcement played into the phone line (caller hears this).
-# Upload a file called "announcement.mp3" via the web interface to customize.
+# Upload a file via the web interface to customize (mp3, wav, or ogg;
+# it is stored as "announcement.<ext>" so any of the three may be present).
 # Default: 4 seconds of silence/hold if no file is present.
-ANNOUNCEMENT_FILE   = os.path.join(AUDIO_PATH, "announcement.mp3")
+ANNOUNCEMENT_EXTS     = (".mp3", ".wav", ".ogg")
 ANNOUNCEMENT_HOLD_SEC = float(os.environ.get("ANNOUNCEMENT_DURATION_SEC", "4"))
+
+def _find_announcement_file():
+    for ext in ANNOUNCEMENT_EXTS:
+        path = os.path.join(AUDIO_PATH, f"announcement{ext}")
+        if os.path.exists(path):
+            return path
+    return None
 
 def _play_announcement():
     """
     Play the announcement into the line while the call is connected.
-    If announcement.mp3 exists in the audio folder it is played via mpg123.
-    Otherwise the line is held open for ANNOUNCEMENT_HOLD_SEC seconds so the
-    caller at least hears silence (better than dead air with instant hangup).
+    If an announcement file exists in the audio folder it is played with
+    the player matching its format. Otherwise the line is held open for
+    ANNOUNCEMENT_HOLD_SEC seconds so the caller at least hears silence
+    (better than dead air with instant hangup).
     """
-    if os.path.exists(ANNOUNCEMENT_FILE):
+    path = _find_announcement_file()
+    if path:
         try:
-            cmd = ["mpg123", "-q"]
-            if AUDIO_CHANNELS == "mono":
-                cmd += ["-m"]
-            cmd.append(ANNOUNCEMENT_FILE)
+            cmd = _player_cmd(path, mono=(AUDIO_CHANNELS == "mono"))
             subprocess.run(cmd, timeout=30)
             return
         except Exception as e:
-            print(f"[ANNOUNCE] mpg123 error: {e}", flush=True)
-    print(f"[ANNOUNCE] No announcement.mp3 – holding {ANNOUNCEMENT_HOLD_SEC}s", flush=True)
+            print(f"[ANNOUNCE] Player error: {e}", flush=True)
+    print(f"[ANNOUNCE] No announcement file – holding {ANNOUNCEMENT_HOLD_SEC}s", flush=True)
     time.sleep(ANNOUNCEMENT_HOLD_SEC)
 
 def process_call(phone: str):

@@ -102,11 +102,20 @@ def get_audio(user=Depends(require_auth)):
     conn.close()
     return [dict(r) for r in rows]
 
+ANNOUNCEMENT_EXTS = (".mp3", ".wav", ".ogg")
+
+def _find_announcement_path():
+    """Return the path of the current announcement file, whatever its extension."""
+    for ext in ANNOUNCEMENT_EXTS:
+        path = os.path.join(AUDIO_PATH, f"announcement{ext}")
+        if os.path.exists(path):
+            return path
+    return None
+
 @app.get("/api/audio/announcement")
 def get_announcement(user=Depends(require_auth)):
-    """Check whether an announcement.mp3 exists."""
-    path = os.path.join(AUDIO_PATH, "announcement.mp3")
-    return {"exists": os.path.exists(path)}
+    """Check whether an announcement file exists (any allowed format)."""
+    return {"exists": _find_announcement_path() is not None}
 
 @app.post("/api/audio/announcement")
 async def upload_announcement(
@@ -114,11 +123,17 @@ async def upload_announcement(
     user=Depends(require_auth)
 ):
     """Upload the announcement played into the phone line when a call is accepted."""
-    allowed = {".mp3", ".wav", ".ogg"}
     ext = Path(file.filename).suffix.lower()
-    if ext not in allowed:
+    if ext not in ANNOUNCEMENT_EXTS:
         raise HTTPException(status_code=400, detail="Only MP3, WAV, OGG allowed")
-    dest = os.path.join(AUDIO_PATH, "announcement.mp3")
+
+    # Remove any previous announcement so we don't end up with several
+    # announcement.* files with different extensions lying around.
+    old = _find_announcement_path()
+    if old:
+        os.remove(old)
+
+    dest = os.path.join(AUDIO_PATH, f"announcement{ext}")
     with open(dest, "wb") as f:
         shutil.copyfileobj(file.file, f)
     return {"ok": True}
@@ -126,8 +141,8 @@ async def upload_announcement(
 @app.delete("/api/audio/announcement")
 def delete_announcement(user=Depends(require_auth)):
     """Remove the announcement file."""
-    path = os.path.join(AUDIO_PATH, "announcement.mp3")
-    if os.path.exists(path):
+    path = _find_announcement_path()
+    if path:
         os.remove(path)
     return {"ok": True}
 
@@ -313,16 +328,9 @@ def hotspot_status(user=Depends(require_auth)):
     code2, out2 = _nmcli("-t", "-f", "NAME", "connection", "show")
     configured = "Callbox-Hotspot" in out2
 
-    # Read SSID and IP from .env if available
-    env_path = "/app/data/../../../opt/callbox/.env"
-    ssid, ip = None, None
-    try:
-        env_path = os.environ.get("ENV_PATH", "/run/secrets/callbox_env") or ""
-        # Read directly from process environment (passed via docker-compose)
-        ssid = os.environ.get("HOTSPOT_SSID")
-        ip   = os.environ.get("HOTSPOT_IP", "192.168.4.1")
-    except Exception:
-        pass
+    # SSID/IP come straight from the process environment (injected via docker-compose).
+    ssid = os.environ.get("HOTSPOT_SSID")
+    ip = os.environ.get("HOTSPOT_IP", "192.168.4.1")
 
     return {"active": active, "configured": configured, "ssid": ssid, "ip": ip}
 
@@ -343,12 +351,13 @@ def hotspot_stop(user=Depends(require_auth)):
 
 # ─── Settings ────────────────────────────────────────────────────────────────
 
-ENV_PATH = "/opt/callbox/.env"  # Host path, mounted read-only via volume not available here
-                                 # We read what was injected as env vars at container start.
-
 @app.get("/api/settings")
 def get_settings(user=Depends(require_auth)):
-    """Return current runtime settings that can be changed via the web UI."""
+    """
+    Return current runtime settings. Only `audio_channels` can actually be
+    changed via PATCH /api/settings below; the rest are shown read-only
+    (change them via the setup wizard / reconfigure.sh instead).
+    """
     return {
         "audio_channels": os.environ.get("AUDIO_CHANNELS", "stereo"),
         "audio_label":    os.environ.get("AUDIO_LABEL",    ""),
@@ -364,11 +373,11 @@ class SettingsPatch(BaseModel):
 def patch_settings(data: SettingsPatch, user=Depends(require_auth)):
     """
     Persist a changed setting to /opt/callbox/.env on the host.
-    Requires the .env file to be bind-mounted into the container.
+    The .env file is bind-mounted read-write into this container at
+    /opt/callbox/.env (see docker-compose.yml); DB_PATH-relative fallbacks
+    are kept for setups where that mount is missing.
     After saving, the containers must be restarted for changes to take effect.
     """
-    host_env = "/data/../../../opt/callbox/.env"  # relative to /app/data mount
-    # Resolve to actual host path via the mounted data volume
     env_candidates = [
         "/opt/callbox/.env",
         os.path.join(os.path.dirname(DB_PATH), "../../.env"),
@@ -383,10 +392,6 @@ def patch_settings(data: SettingsPatch, user=Depends(require_auth)):
         raise HTTPException(status_code=503,
             detail="Konfigurationsdatei nicht erreichbar. Bitte manuell in .env ändern.")
 
-    # Read current content
-    with open(env_file, "r") as f:
-        lines = f.readlines()
-
     changes = {}
     if data.audio_channels and data.audio_channels in ("stereo", "mono"):
         changes["AUDIO_CHANNELS"] = data.audio_channels
@@ -394,23 +399,30 @@ def patch_settings(data: SettingsPatch, user=Depends(require_auth)):
     if not changes:
         raise HTTPException(status_code=400, detail="Keine gültigen Einstellungen")
 
-    # Apply changes: update existing keys or append if missing
-    new_lines = []
-    applied = set()
-    for line in lines:
-        key = line.split("=")[0].strip().strip('"')
-        if key in changes:
-            new_lines.append(f'{key}="{changes[key]}"\n')
-            applied.add(key)
-        else:
-            new_lines.append(line)
+    try:
+        with open(env_file, "r") as f:
+            lines = f.readlines()
 
-    for key, val in changes.items():
-        if key not in applied:
-            new_lines.append(f'{key}="{val}"\n')
+        # Apply changes: update existing keys or append if missing
+        new_lines = []
+        applied = set()
+        for line in lines:
+            key = line.split("=")[0].strip().strip('"')
+            if key in changes:
+                new_lines.append(f'{key}="{changes[key]}"\n')
+                applied.add(key)
+            else:
+                new_lines.append(line)
 
-    with open(env_file, "w") as f:
-        f.writelines(new_lines)
+        for key, val in changes.items():
+            if key not in applied:
+                new_lines.append(f'{key}="{val}"\n')
+
+        with open(env_file, "w") as f:
+            f.writelines(new_lines)
+    except OSError as e:
+        raise HTTPException(status_code=503,
+            detail=f"Konfigurationsdatei konnte nicht geschrieben werden: {e}")
 
     return {"ok": True, "saved": changes,
             "restart_required": True,

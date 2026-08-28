@@ -38,6 +38,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./audio:/app/audio
+      - ./.env:/opt/callbox/.env
       - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
     devices:
       - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
@@ -74,6 +75,7 @@ services:
 
   frontend:
     build:
+      context: ./frontend
     container_name: callbox-frontend
     ports:
       - "3000:3000"

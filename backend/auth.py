@@ -1,7 +1,7 @@
 import os
+import hmac
 from datetime import datetime, timedelta
 from jose import jwt, JWTError
-from passlib.context import CryptContext
 from fastapi import HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
@@ -12,12 +12,14 @@ TOKEN_EXPIRE_HOURS = 24
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASS = os.environ.get("ADMIN_PASS", "admin123")
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer = HTTPBearer()
 
 
 def verify_login(username: str, password: str) -> bool:
-    return username == ADMIN_USER and password == ADMIN_PASS
+    # Constant-time comparison to avoid leaking match-length via timing.
+    user_ok = hmac.compare_digest(username, ADMIN_USER)
+    pass_ok = hmac.compare_digest(password, ADMIN_PASS)
+    return user_ok and pass_ok
 
 
 def create_token(username: str) -> str:
