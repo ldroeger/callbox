@@ -15,7 +15,7 @@ set -e
 # indefinitely with no output at all. To make the one-liner work reliably
 # in every case, detect that situation and re-exec this same script from a
 # real file on disk instead - the safe, recommended way to run it anyway.
-if [ ! -t 0 ]; then
+if [ ! -t 0 ] && [ ! -f "$0" ]; then
   if [ -e /dev/tty ]; then
     SELF_COPY="/tmp/.callbox_install_$$.sh"
     cat > "$SELF_COPY"
