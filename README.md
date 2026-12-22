@@ -69,15 +69,19 @@ Beim Update von v2 werden die bisherigen Werte aus der `.env` übernommen.
 
 ---
 
-## 🔐 Zugriff nur über den Hotspot (empfohlen)
+## 🔐 Zugriff: Hotspot + LAN
 
-Im Setup-Assistenten wählbar (`ACCESS_MODE="hotspot"`):
+Im Setup-Assistenten wählbar (`ACCESS_MODE`):
 
-- Die Callbox spannt dauerhaft ein eigenes WPA2-WLAN auf (Passwort mind. 12 Zeichen oder zufällig erzeugt).
-- Die Web-Oberfläche ist **nur aus diesem WLAN** erreichbar: Firewall-Regel (`callbox-firewall.service`) **und** Sperre in nginx. Aus dem Schul-/LAN-Netz kommt nur „Kein Zugriff“.
-- Optional wird auch SSH auf den Hotspot beschränkt (`LOCK_SSH="true"`).
-- Der Hotspot lässt sich in der Oberfläche nicht abschalten.
-- Ein LAN-Kabel ist nur für Updates nötig; Anrufe und SMS laufen über das Mobilfunkmodem.
+| Modus | Verhalten |
+|---|---|
+| `both` (Standard) | Eigenes WPA2-WLAN der Callbox ist **immer an** (Zugang vor Ort), zusätzlich über das **LAN-Kabel** erreichbar, wenn vorhanden. Alle anderen Wege (z. B. mobile Daten) sind gesperrt. |
+| `hotspot` | Nur aus dem Callbox-WLAN; aus dem LAN kommt „Kein Zugriff“. |
+| `network` | Ohne Sperre; Hotspot startet nur, wenn kein Netz da ist. |
+
+- Umsetzung doppelt: Firewall-Regeln (`callbox-firewall.service`) und Sperre in nginx.
+- Hotspot-Passwort mind. 12 Zeichen oder zufällig erzeugt; der Hotspot lässt sich in der Oberfläche nicht abschalten.
+- Optional SSH auf die erlaubten Wege beschränken (`LOCK_SSH="true"`).
 
 Umstellen: `sudo bash /opt/callbox/scripts/reconfigure.sh`
 

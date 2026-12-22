@@ -219,10 +219,12 @@ function HotspotCard() {
         <dt>WLAN-Name</dt><dd>{h.ssid || "–"}</dd>
         <dt>Adresse</dt><dd className="mono">http://{h.ip}:3000</dd>
       </dl>
-      {h.access_mode === "hotspot" ? (
+      {h.access_mode === "hotspot" || h.access_mode === "both" ? (
         <p className="dim small">
-          <Icon name="shield" size={14} /> Einziger Zugang zur Callbox: Die Oberfläche ist nur aus diesem WLAN
-          erreichbar und kann aus dem Schul-/LAN-Netz nicht bedient oder abgeschaltet werden.
+          <Icon name="shield" size={14} /> Fester Zugang vor Ort – immer an.{" "}
+          {h.access_mode === "both"
+            ? "Zusätzlich ist die Oberfläche über das LAN-Kabel erreichbar, alle anderen Wege sind gesperrt."
+            : "Die Oberfläche ist nur aus diesem WLAN erreichbar, nicht aus dem Schul-/LAN-Netz."}
         </p>
       ) : (
         <>

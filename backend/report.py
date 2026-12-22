@@ -77,10 +77,13 @@ def build(user, system, engine, days=90):
             audio_users.setdefault(title, []).append(u["name"])
 
     name = settings.get("device_name") or "Callbox"
-    access = "nur über den Callbox-Hotspot (Firewall + Webserver-Sperre)" \
-        if system.get("access_mode") == "hotspot" else "aus dem gesamten Netzwerk"
-    if system.get("access_mode") == "hotspot":
-        access += "; SSH ebenfalls nur über den Hotspot" if system.get("lock_ssh") else "; SSH aus dem Netzwerk möglich"
+    mode = system.get("access_mode")
+    access = {
+        "hotspot": "nur über den Callbox-Hotspot (Firewall + Webserver-Sperre)",
+        "both": "über den Callbox-Hotspot (dauerhaft) und das kabelgebundene LAN; andere Wege gesperrt",
+    }.get(mode, "aus dem gesamten Netzwerk")
+    if mode in ("hotspot", "both"):
+        access += "; SSH nur über Hotspot/LAN" if system.get("lock_ssh") else "; SSH nicht eingeschränkt"
 
     # ── Abschnitte ──────────────────────────────────────────────────────────
     sect = []

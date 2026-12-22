@@ -731,8 +731,8 @@ def hotspot_start(user=Depends(require_auth)):
 
 @app.post("/api/hotspot/stop")
 def hotspot_stop(user=Depends(require_auth)):
-    if ACCESS_MODE == "hotspot":
-        raise HTTPException(409, "Der Hotspot ist der einzige Zugang zur Callbox und kann hier nicht abgeschaltet werden")
+    if ACCESS_MODE in ("hotspot", "both"):
+        raise HTTPException(409, "Der Hotspot ist der feste Zugang vor Ort und kann hier nicht abgeschaltet werden")
     code, out = _nmcli("connection", "down", "Callbox-Hotspot")
     if code != 0:
         raise HTTPException(500, f"Hotspot konnte nicht gestoppt werden: {out}")

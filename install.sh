@@ -210,6 +210,8 @@ log "Modem-Gerät: ${MODEM_DEVICE}"
 apply_access_mode "$INSTALL_DIR/.env"
 if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
   log "Zugriff nur über Hotspot ${HOTSPOT_SSID} (Firewall aktiv)"
+elif [ "${ACCESS_MODE:-network}" = "both" ]; then
+  log "Zugriff über Hotspot ${HOTSPOT_SSID} und LAN (Firewall aktiv)"
 else
   warn "Web-Oberfläche ist aus dem ganzen Netzwerk erreichbar (ACCESS_MODE=network)"
 fi

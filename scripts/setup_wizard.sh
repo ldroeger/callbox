@@ -207,12 +207,18 @@ step "5/6" "Zugriff & Hotspot"
 
 echo ""
 echo -e "  ${BOLD}Wie soll die Web-Oberfläche erreichbar sein?${NC}"
-echo -e "  ${CYAN}[1]${NC} Nur über den Callbox-Hotspot ${GREEN}(empfohlen für Alarmanlagen)${NC}"
-echo -e "      ${DIM}Eigenes, verschlüsseltes WLAN der Callbox. Aus dem Schul-/LAN-Netz ist die"
-echo -e "      Oberfläche gesperrt – niemand kann die Box von außen abschalten.${NC}"
-echo -e "  ${CYAN}[2]${NC} Aus dem ganzen Netzwerk (LAN/WLAN)"
+echo -e "  ${CYAN}[1]${NC} Hotspot + LAN ${GREEN}(empfohlen)${NC}"
+echo -e "      ${DIM}Eigenes, verschlüsseltes WLAN der Callbox ist immer an (Zugang vor Ort),"
+echo -e "      zusätzlich über das LAN-Kabel erreichbar, wenn vorhanden. Alles andere gesperrt.${NC}"
+echo -e "  ${CYAN}[2]${NC} Nur über den Callbox-Hotspot"
+echo -e "      ${DIM}Aus dem LAN gesperrt – niemand im Schulnetz kann die Box bedienen.${NC}"
+echo -e "  ${CYAN}[3]${NC} Aus dem ganzen Netzwerk, Hotspot nur als Fallback"
 read -p "  Auswahl [1]: " OPT_ACCESS
-ACCESS_MODE=$([ "${OPT_ACCESS:-1}" = "2" ] && echo "network" || echo "hotspot")
+case "${OPT_ACCESS:-1}" in
+  2) ACCESS_MODE="hotspot" ;;
+  3) ACCESS_MODE="network" ;;
+  *) ACCESS_MODE="both" ;;
+esac
 
 HOTSPOT_ENABLED="false"
 HOTSPOT_SSID="Callbox"
@@ -234,13 +240,13 @@ if [[ "$WANT_HOTSPOT" =~ ^[jJyY]$ ]]; then
     nmcli -t -f DEVICE,TYPE device 2>/dev/null | grep ":wifi$" | cut -d: -f1 | head -1)
   if [ -z "$HOTSPOT_IF" ]; then
     warn "Kein WLAN-Interface/NetworkManager gefunden – Hotspot nicht möglich."
-    if [ "$ACCESS_MODE" = "hotspot" ]; then
+    if [ "$ACCESS_MODE" != "network" ]; then
       warn "Zugriff bleibt deshalb auf 'Netzwerk' – bitte WLAN prüfen und reconfigure.sh erneut ausführen."
       ACCESS_MODE="network"
     fi
   else
     log "WLAN-Interface: $HOTSPOT_IF"
-    if [ "$ACCESS_MODE" = "hotspot" ]; then
+    if [ "$ACCESS_MODE" != "network" ]; then
       warn "Das WLAN ($HOTSPOT_IF) wird dauerhaft zum Hotspot. Netzwerk/Updates nur noch per LAN-Kabel."
     fi
 
@@ -275,7 +281,7 @@ if [[ "$WANT_HOTSPOT" =~ ^[jJyY]$ ]]; then
       HOTSPOT_ENABLED="true"
     else
       warn "Hotspot konnte nicht erstellt werden"
-      [ "$ACCESS_MODE" = "hotspot" ] && ACCESS_MODE="network" && warn "Zugriff bleibt auf 'Netzwerk'."
+      [ "$ACCESS_MODE" != "network" ] && ACCESS_MODE="network" && warn "Zugriff bleibt auf 'Netzwerk'."
     fi
 
     if [ "$ACCESS_MODE" = "network" ] && [ "$HOTSPOT_ENABLED" = "true" ]; then
@@ -298,17 +304,27 @@ DISPATCHER
       log "Fallback-Modus: Hotspot startet nur ohne Netzwerk"
     fi
 
-    if [ "$ACCESS_MODE" = "hotspot" ]; then
+    if [ "$ACCESS_MODE" != "network" ]; then
       echo ""
-      echo -e "  ${BOLD}SSH ebenfalls nur über den Hotspot erlauben?${NC}"
-      echo -e "  ${DIM}Sonst kann jeder mit SSH-Zugang im LAN die Box abschalten."
+      if [ "$ACCESS_MODE" = "hotspot" ]; then
+        echo -e "  ${BOLD}SSH ebenfalls nur über den Hotspot erlauben?${NC}"
+        echo -e "  ${DIM}Sonst kann jeder mit SSH-Zugang im LAN die Box abschalten."
+      else
+        echo -e "  ${BOLD}SSH ebenfalls nur über Hotspot und LAN erlauben?${NC}"
+        echo -e "  ${DIM}Sperrt SSH über alle anderen Wege (z. B. mobile Daten)."
+      fi
       echo -e "  Laufende SSH-Sitzungen bleiben bestehen; Bildschirm/Tastatur am Pi gehen immer.${NC}"
       read -p "  SSH sperren? [J/n]: " OPT_SSH
       [[ "${OPT_SSH:-J}" =~ ^[nN]$ ]] || LOCK_SSH="true"
     fi
   fi
 fi
-log "Zugriff: $([ "$ACCESS_MODE" = "hotspot" ] && echo "nur über Hotspot ${HOTSPOT_SSID}" || echo "aus dem Netzwerk")"
+case "$ACCESS_MODE" in
+  both)    ACCESS_LABEL="Hotspot ${HOTSPOT_SSID} + LAN" ;;
+  hotspot) ACCESS_LABEL="nur Hotspot ${HOTSPOT_SSID}" ;;
+  *)       ACCESS_LABEL="ganzes Netzwerk" ;;
+esac
+log "Zugriff: ${ACCESS_LABEL}"
 # ─── Step 6: Erweiterte Optionen ─────────────────────────────────────────────
 
 step "6/6" "Erweiterte Optionen"
@@ -352,8 +368,8 @@ echo -e "  ${DIM}Modem-Port:${NC}          ${CYAN}${MODEM_PORT}${NC}"
 echo -e "  ${DIM}Audio-Gerät:${NC}         ${CYAN}${AUDIO_LABEL}${NC}"
 echo -e "  ${DIM}Audio-Kanal:${NC}         ${CYAN}${AUDIO_CHANNELS_LABEL}${NC}"
 echo -e "  ${DIM}Admin-User:${NC}          ${CYAN}${ADMIN_USER}${NC}"
-echo -e "  ${DIM}Zugriff:${NC}             ${CYAN}$([ "$ACCESS_MODE" = "hotspot" ] && echo "nur Hotspot ${HOTSPOT_SSID} (http://${HOTSPOT_IP}:3000)" || echo "Netzwerk")${NC}"
-echo -e "  ${DIM}SSH nur Hotspot:${NC}     ${CYAN}${LOCK_SSH}${NC}"
+echo -e "  ${DIM}Zugriff:${NC}             ${CYAN}${ACCESS_LABEL}${NC}"
+echo -e "  ${DIM}SSH eingeschränkt:${NC}   ${CYAN}${LOCK_SSH}${NC}"
 echo -e "  ${DIM}Unbekannte ablehnen:${NC} ${CYAN}${REJECT_UNKNOWN}${NC}"
 echo -e "  ${DIM}Log-Aufbewahrung:${NC}    ${CYAN}${LOG_RETENTION} Tage${NC}"
 echo -e "  ${DIM}Rufnummernformat:${NC}    ${CYAN}${NUMBER_FMT}${NC}"
@@ -396,7 +412,7 @@ HOTSPOT_IP="${HOTSPOT_IP}"
 HOTSPOT_CHANNEL="${HOTSPOT_CHANNEL}"
 HOTSPOT_IF="${HOTSPOT_IF}"
 
-# hotspot = Web-Oberfläche nur über den Callbox-Hotspot, network = ganzes Netz
+# both = Hotspot (immer an) + LAN, hotspot = nur Hotspot, network = ganzes Netz
 ACCESS_MODE="${ACCESS_MODE}"
 LOCK_SSH="${LOCK_SSH}"
 ENV

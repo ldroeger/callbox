@@ -66,17 +66,18 @@ write_modem_device() {
 
 # ─── Zugriff nur über den Callbox-Hotspot ─────────────────────────────────────
 #
-# ACCESS_MODE="hotspot": Web-Oberfläche (und optional SSH) nur für Geräte im
-#   Callbox-WLAN. Der Hotspot läuft dauerhaft, Firewall-Regeln verwerfen
-#   Zugriffe über LAN/andere Schnittstellen, nginx lässt zusätzlich nur das
-#   Hotspot-Netz zu.
-# ACCESS_MODE="network": wie bisher aus dem ganzen Netz erreichbar.
+# ACCESS_MODE="both" (Standard): Hotspot läuft dauerhaft (Zugang vor Ort ist
+#   immer da), zusätzlich ist die Oberfläche über das kabelgebundene LAN
+#   erreichbar, wenn vorhanden. Alle anderen Schnittstellen (z. B. mobile
+#   Daten des Modems) sind gesperrt.
+# ACCESS_MODE="hotspot": nur Geräte im Callbox-WLAN; LAN gesperrt.
+# ACCESS_MODE="network": ohne Sperre, Hotspot nur als Fallback.
 
 # Hotspot-Profil anlegen/aktualisieren (dauerhaft, höchste Priorität)
 create_hotspot() {
   local ifname="$1" ssid="$2" pass="$3" ip="$4" channel="${5:-6}" mode="${6:-hotspot}"
   local prio=100
-  [ "$mode" = "hotspot" ] || prio=-100
+  [ "$mode" = "network" ] && prio=-100
   # WLAN-Funk ist bei frischen Raspberry-Pi-OS-Installationen ohne WLAN-Konfiguration oft aus
   rfkill unblock wifi >/dev/null 2>&1 || true
   nmcli radio wifi on >/dev/null 2>&1 || true
@@ -97,7 +98,7 @@ apply_access_mode() {
   source "$env_file"
   local mode="${ACCESS_MODE:-network}"
 
-  if [ "$mode" = "hotspot" ]; then
+  if [ "$mode" != "network" ]; then
     rm -f /etc/NetworkManager/dispatcher.d/99-callbox-hotspot
     if command -v nmcli >/dev/null 2>&1; then
       nmcli radio wifi on >/dev/null 2>&1 || true
@@ -122,14 +123,22 @@ reset_chain() {  # $1=iptables|ip6tables $2=Kette $3=Eltern-Kette
   "$1" -C "$3" -j "$2" 2>/dev/null || "$1" -I "$3" -j "$2"
 }
 
+# Erlaubte Schnittstellen: Hotspot, bei "both" zusätzlich kabelgebundenes LAN
+case "$MODE" in
+  hotspot) ALLOW="$IF" ;;
+  both)    ALLOW="$IF eth+ en+" ;;
+  *)       ALLOW="" ;;
+esac
+
 for T in iptables ip6tables; do
   command -v "$T" >/dev/null 2>&1 || continue
   reset_chain "$T" CALLBOX-IN INPUT
-  if [ "$MODE" = "hotspot" ]; then
+  if [ -n "$ALLOW" ]; then
     "$T" -A CALLBOX-IN -i lo -j RETURN
-    "$T" -A CALLBOX-IN -p tcp --dport "$PORT" ! -i "$IF" -j DROP
+    for I in $ALLOW; do "$T" -A CALLBOX-IN -i "$I" -j RETURN; done
+    "$T" -A CALLBOX-IN -p tcp --dport "$PORT" -j DROP
     if [ "${LOCK_SSH:-false}" = "true" ]; then
-      "$T" -A CALLBOX-IN -p tcp --dport 22 -m conntrack --ctstate NEW ! -i "$IF" -j DROP
+      "$T" -A CALLBOX-IN -p tcp --dport 22 -m conntrack --ctstate NEW -j DROP
     fi
   fi
   "$T" -A CALLBOX-IN -j RETURN
@@ -138,8 +147,9 @@ done
 # Veröffentlichte Docker-Ports laufen nicht über INPUT, sondern über DOCKER-USER
 if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
   reset_chain iptables CALLBOX-WEB DOCKER-USER
-  if [ "$MODE" = "hotspot" ]; then
-    iptables -A CALLBOX-WEB -p tcp -m conntrack --ctorigdstport "$PORT" --ctstate NEW ! -i "$IF" -j DROP
+  if [ -n "$ALLOW" ]; then
+    for I in $ALLOW; do iptables -A CALLBOX-WEB -i "$I" -j RETURN; done
+    iptables -A CALLBOX-WEB -p tcp -m conntrack --ctorigdstport "$PORT" --ctstate NEW -j DROP
   fi
   iptables -A CALLBOX-WEB -j RETURN
 fi
@@ -149,7 +159,7 @@ FW
 
   cat > /etc/systemd/system/callbox-firewall.service <<'UNIT'
 [Unit]
-Description=Callbox Firewall (Zugriff nur ueber Hotspot)
+Description=Callbox Firewall (Zugriff nur ueber Hotspot/LAN)
 After=docker.service network-online.target
 PartOf=docker.service
 Wants=docker.service
