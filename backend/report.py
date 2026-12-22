@@ -129,6 +129,8 @@ def build(user, system, engine, days=90):
         day = next((o["label"] for o in next(s for s in settings_schema.SCHEMA if s["key"] == "alive_day")["options"]
                     if o["value"] == settings.get("alive_day")), settings.get("alive_day"))
         alive = f"{day} um {settings.get('alive_time')} Uhr"
+    last_txt = (f"{e(KIND.get(last['kind'], last['kind']))} am {dt(last['at'])} – "
+                f"{last['ok']} von {last['total']} zugestellt") if last else "noch keine"
     sms_rows = [[dt(r["time"]), e(r["action"]), e(r["detail"])] for r in audit_rows
                 if r["source"] == "engine" and "SMS" in r["action"]][:20]
     sect.append(("Überwachung", f"""
@@ -136,8 +138,7 @@ def build(user, system, engine, days=90):
         <dt>Lebenszeichen-SMS</dt><dd>{e(alive)}</dd>
         <dt>Empfänger</dt><dd class="mono">{e(recipients)}</dd>
         <dt>Neustart melden</dt><dd>{'ja' if settings.get('notify_restart') else 'nein'}</dd>
-        <dt>Letzte Meldung</dt><dd>{(e(KIND.get(last['kind'], last['kind'])) + ' am ' + dt(last['at'])
-            + f" – {last['ok']} von {last['total']} zugestellt") if last else 'noch keine'}</dd>
+        <dt>Letzte Meldung</dt><dd>{last_txt}</dd>
       </dl>
       <h3>Gesendete Meldungen</h3>
       {table(["Zeitpunkt", "Ereignis", "Ergebnis"], sms_rows, "Keine Meldungen im Zeitraum")}"""))
@@ -146,10 +147,9 @@ def build(user, system, engine, days=90):
     stat_txt = ", ".join(f"{STATUS.get(r['status'], r['status'])}: {r['c']}" for r in stats) or "keine"
     rows = [[dt(c["call_time"]), f'<span class="mono">{e(c["phone"])}</span>', e(c.get("user_name")),
              e(STATUS.get(c["status"], c["status"])), e(c.get("audio_played"))] for c in calls]
-    sect.append((f"Anrufe der letzten {days} Tage ({total})",
-                 f"<p>{e(stat_txt)}</p>" + table(["Zeitpunkt", "Rufnummer", "Nutzer", "Ergebnis", "Audio"],
-                                                  rows, "Keine Anrufe im Zeitraum")
-                 + ('<p class="dim">Gezeigt: die letzten 100.</p>' if total > 100 else "")))
+    calls_html = table(["Zeitpunkt", "Rufnummer", "Nutzer", "Ergebnis", "Audio"], rows, "Keine Anrufe im Zeitraum")
+    more = '<p class="dim">Gezeigt: die letzten 100.</p>' if total > 100 else ""
+    sect.append((f"Anrufe der letzten {days} Tage ({total})", f"<p>{e(stat_txt)}</p>{calls_html}{more}"))
 
     rows = [[dt(r["time"]), e(r["actor"] or ("System" if r["source"] == "engine" else None)),
              e(r["action"]), e(r["detail"]), f'<span class="mono">{e(r["ip"])}</span>'] for r in audit_rows]

@@ -50,6 +50,7 @@ Erreichbar unter `http://<Pi-IP>:3000` bzw. `http://<hostname>.local:3000`.
 | **Zuordnung** | Matrix Nutzer × Audio per Klick |
 | **Protokoll** | Filter nach Ergebnis/Zeitraum, Suche, **CSV-Export** |
 | **Einstellungen** | Alle Verhaltensoptionen (siehe unten) – sofort aktiv |
+| **Audit & Doku** | Änderungsprotokoll (wer, wann, was, von wo – nicht löschbar), CSV-Export, **Anlagendokumentation** zum Drucken/als PDF mit Prüfvermerk |
 | **System** | Gerät, Laufzeit, Temperatur, Speicher, Engine-Status, **Benutzername/Passwort ändern** |
 
 ### Einstellungen (in der Web-Oberfläche)
