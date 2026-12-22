@@ -481,6 +481,8 @@ def read_dtmf(timeout):
         if raw:
             lines.append(raw.decode(errors="ignore").strip())
         for line in lines:
+            if line and not DTMF_RE.search(line):
+                log("MODEM", f"<< {line} (Anruf)")
             m = DTMF_RE.search(line)
             if m:
                 key = m.group(1)
@@ -504,7 +506,9 @@ def send_tones(count):
     try:
         with serial_lock:
             for _ in range(count):
-                send_at_command("AT+VTS=1", wait=0.35, read_time=0.05)
+                r = send_at_command("AT+VTS=1", wait=0.35, read_time=0.05)
+                if "ERROR" in r:
+                    log("DTMF", f"Ton abgelehnt: {r.strip()}")
     except Exception as e:
         log("DTMF", f"Töne nicht gesendet: {e}")
 
