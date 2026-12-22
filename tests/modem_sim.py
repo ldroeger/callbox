@@ -127,7 +127,7 @@ class Control(BaseHTTPRequestHandler):
             keys = parse_qs(url.query).get("keys", [""])[0]
             for k in keys:
                 send(f"\r\n+RXDTMF: {k}\r\n")
-                time.sleep(0.15)
+                time.sleep(0.3)
             return self._json({"ok": True})
         if url.path == "/hangup":
             send("\r\nNO CARRIER\r\n")

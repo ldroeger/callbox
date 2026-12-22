@@ -322,8 +322,8 @@ def main():
              dtmf_no_input="nothing", reject_unknown=True)
     entry, log = call_keys("+491701234567", "1#")
     check("Code 1#: Alarm ausgelöst", entry and entry["status"] == "accepted", entry)
-    check("Code 1#: angenommen, 2 Bestätigungstöne, aufgelegt",
-          "ATA" in log and log.count("AT+VTS=1") == 2 and "AT+CHUP" in log, log)
+    check("Code 1#: angenommen, Eingabeton + 2 Bestätigungstöne, aufgelegt",
+          "ATA" in log and log.count("AT+VTS=1") == 3 and "AT+CHUP" in log, log)
     entry, log = call_keys("+491701234567", "0#")
     check("Code 0#: Alarm gestoppt", entry and entry["status"] == "stopped", entry)
     entry, log = call_keys("+491701234567", "9#9#9#")

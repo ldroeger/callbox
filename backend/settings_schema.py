@@ -149,7 +149,7 @@ SCHEMA = [
                 "Nutzer ohne PIN können dann nichts auslösen.",
     },
     {
-        "key": "dtmf_timeout_sec", "group": "codes", "type": "number", "default": 20,
+        "key": "dtmf_timeout_sec", "group": "codes", "type": "number", "default": 10,
         "min": 5, "max": 60, "step": 1, "unit": "s",
         "label": "Wartezeit auf die Eingabe",
     },

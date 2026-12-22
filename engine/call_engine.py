@@ -120,7 +120,7 @@ DEFAULTS = {
     "dtmf_trigger_code": "1",
     "dtmf_stop_code": "0",
     "dtmf_pin_required": False,
-    "dtmf_timeout_sec": 20,
+    "dtmf_timeout_sec": 10,
     "dtmf_no_input": "trigger",
 }
 
@@ -465,6 +465,7 @@ def s_pin_mask():
 def read_dtmf(timeout):
     """Tasten bis # lesen. Rückgabe (eingegebene Tasten oder None, aufgelegt?)."""
     keys = ""
+    last_key, last_time = None, 0.0
     end = time.time() + timeout
     while time.time() < end:
         lines = []
@@ -483,6 +484,10 @@ def read_dtmf(timeout):
             m = DTMF_RE.search(line)
             if m:
                 key = m.group(1)
+                # Manche SIM7600-Firmwares melden eine Taste doppelt
+                if key == last_key and time.time() - last_time < 0.2:
+                    continue
+                last_key, last_time = key, time.time()
                 log("DTMF", f"Taste {'*' if keys and s_pin_mask() else key}")
                 if key == "#":
                     return keys, False
@@ -562,6 +567,8 @@ def _process_code_call(phone, user, s):
         time.sleep(float(s["answer_delay_sec"]))
     log("CALL", f"Angenommen – {user['name']}, warte auf Code")
     modem_answer()
+    time.sleep(0.5)
+    send_tones(1)  # Signal an den Anrufer: Code eingeben
     end = time.time() + float(s["dtmf_timeout_sec"])
     action, attempts, keys, hung = None, 0, None, False
     while not hung and time.time() < end:
@@ -579,12 +586,15 @@ def _process_code_call(phone, user, s):
             send_tones(4)
 
     if action:
-        send_tones(2)
-        modem_hangup()
         if action == "trigger":
+            # Alarm sofort starten, erst danach bestätigen und auflegen
             log("DTMF", f"Alarm per Code von {user['name']}")
             trigger_alarm(phone, user, s, "Code")
+            send_tones(2)
+            modem_hangup()
         else:
+            send_tones(2)
+            modem_hangup()
             log("DTMF", f"Stopp per Code von {user['name']}")
             playing = _get_state("now_playing")
             player.stop()
