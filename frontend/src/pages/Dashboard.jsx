@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { api } from "../api.js";
 import {
-  Badge, Button, CallStatus, Card, Empty, Icon, Notice, SignalBars, Stat,
+  Badge, Button, CallStatus, Card, Empty, Field, Icon, Notice, SignalBars, Stat,
   fmtDateTime, fmtRelative, useLoad, useUi,
 } from "../components/ui.jsx";
 
@@ -203,6 +203,58 @@ function Secret({ value }) {
   );
 }
 
+function randomPassword() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const buf = new Uint32Array(16);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join("");
+}
+
+function HotspotPassword({ onDone }) {
+  const { toast } = useUi();
+  const [open, setOpen] = useState(false);
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!open) {
+    return <Button size="sm" variant="ghost" onClick={() => { setOpen(true); setPw(""); setError(""); }}>Passwort ändern</Button>;
+  }
+  const save = async (e) => {
+    e.preventDefault();
+    if (pw.length < 12) return setError("Mindestens 12 Zeichen");
+    if (!window.confirm("Hotspot-Passwort ändern? Der Hotspot startet neu – alle verbundenen Geräte "
+      + "(auch dieses, falls es über den Hotspot verbunden ist) müssen sich mit dem neuen Passwort anmelden.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.put("/hotspot/password", { password: pw });
+      toast("Hotspot-Passwort geändert");
+      setOpen(false);
+      onDone();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="stack" onSubmit={save} style={{ marginBottom: 12 }}>
+      <Field label="Neues Hotspot-Passwort" error={error}
+        hint="12–63 Zeichen, ohne Leerzeichen, Anführungszeichen, \\, $ und `. Bitte notieren – es steht danach auch in der Dokumentation.">
+        <div className="row" style={{ flexWrap: "nowrap" }}>
+          <input className="input mono" value={pw} maxLength={63} autoComplete="off"
+            onChange={(e) => setPw(e.target.value.trim())} />
+          <Button size="sm" variant="ghost" onClick={() => setPw(randomPassword())}>Zufällig</Button>
+        </div>
+      </Field>
+      <div className="row">
+        <Button type="submit" loading={busy}>Speichern</Button>
+        <Button variant="ghost" onClick={() => setOpen(false)}>Abbrechen</Button>
+      </div>
+    </form>
+  );
+}
+
 function HotspotCard() {
   const { toast } = useUi();
   const hs = useLoad(() => api.get("/hotspot").catch(() => null), [], 10000);
@@ -231,6 +283,7 @@ function HotspotCard() {
         <dt>Passwort</dt><dd><Secret value={h.password} /></dd>
         <dt>Adresse</dt><dd className="mono">http://{h.ip}:3000</dd>
       </dl>
+      <HotspotPassword onDone={hs.reload} />
       {h.access_mode === "hotspot" || h.access_mode === "both" ? (
         <p className="dim small">
           <Icon name="shield" size={14} /> Fester Zugang vor Ort – immer an.{" "}

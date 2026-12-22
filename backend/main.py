@@ -743,6 +743,64 @@ def _nmcli(*args):
         return -1, str(e)
 
 
+HOST_ENV = os.environ.get("HOST_ENV_FILE", "/app/host.env")
+
+
+def _host_env(key):
+    """Aktueller Wert aus der .env des Hosts (kann sich zur Laufzeit ändern)."""
+    try:
+        with open(HOST_ENV, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return os.environ.get(key)
+
+
+def _set_host_env(key, value):
+    with open(HOST_ENV, encoding="utf-8") as f:
+        lines = f.readlines()
+    new = f'{key}="{value}"\n'
+    for i, line in enumerate(lines):
+        if line.startswith(key + "="):
+            lines[i] = new
+            break
+    else:
+        lines.append(new)
+    # In-place schreiben: die Datei ist einzeln eingebunden, ein Umbenennen ginge nicht
+    with open(HOST_ENV, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
+
+def hotspot_password():
+    return _host_env("HOTSPOT_PASS") or None
+
+
+class HotspotPasswordIn(BaseModel):
+    password: str
+
+
+@app.put("/api/hotspot/password")
+def hotspot_set_password(data: HotspotPasswordIn, user=Depends(require_auth)):
+    pw = data.password
+    if not (12 <= len(pw) <= 63) or not all(33 <= ord(c) <= 126 for c in pw) or any(c in pw for c in "\"'\\$`"):
+        raise HTTPException(400, "Das Passwort braucht 12–63 Zeichen ohne Leerzeichen, Anführungszeichen, \\, $ oder `")
+    code, out = _nmcli("-t", "-f", "NAME", "connection", "show")
+    if code != 0 or "Callbox-Hotspot" not in out:
+        raise HTTPException(409, "Auf diesem Gerät ist kein Callbox-Hotspot eingerichtet")
+    code, out = _nmcli("connection", "modify", "Callbox-Hotspot", "wifi-sec.psk", pw)
+    if code != 0:
+        raise HTTPException(500, f"Passwort konnte nicht gesetzt werden: {out}")
+    try:
+        _set_host_env("HOTSPOT_PASS", pw)
+    except OSError as e:
+        raise HTTPException(500, f"Passwort im Hotspot gesetzt, aber nicht in der .env gespeichert: {e}")
+    # Neu starten, damit das Passwort gilt – verbundene Geräte müssen sich neu anmelden
+    code_up, out_up = _nmcli("connection", "up", "Callbox-Hotspot")
+    return {"ok": True, "restarted": code_up == 0}
+
+
 @app.get("/api/hotspot")
 def hotspot_status(user=Depends(require_auth)):
     code, out = _nmcli("-t", "-f", "NAME", "connection", "show", "--active")
@@ -751,7 +809,7 @@ def hotspot_status(user=Depends(require_auth)):
     configured = code2 == 0 and "Callbox-Hotspot" in out2
     return {"active": active, "configured": configured, "access_mode": ACCESS_MODE,
             "ssid": os.environ.get("HOTSPOT_SSID") or None,
-            "password": os.environ.get("HOTSPOT_PASS") or None,
+            "password": hotspot_password(),
             "ip": os.environ.get("HOTSPOT_IP", "192.168.4.1")}
 
 
@@ -799,7 +857,7 @@ def get_report(days: int = 90, user=Depends(require_auth)):
     days = min(max(days, 1), 3650)
     system = system_info(user)
     system["announcement"] = _find_announcement_path() is not None
-    system["hotspot"] = {"ssid": os.environ.get("HOTSPOT_SSID"), "password": os.environ.get("HOTSPOT_PASS"),
+    system["hotspot"] = {"ssid": os.environ.get("HOTSPOT_SSID"), "password": hotspot_password(),
                          "ip": os.environ.get("HOTSPOT_IP", "192.168.4.1"),
                          "enabled": os.environ.get("HOTSPOT_ENABLED") == "true"}
     html = report.build(user, system, system["engine"], days)

@@ -39,6 +39,7 @@ ACTIONS = [
     ("PUT", r"/api/settings", "Einstellungen geändert"),
     ("POST", r"/api/hotspot/start", "Hotspot gestartet"),
     ("POST", r"/api/hotspot/stop", "Hotspot gestoppt"),
+    ("PUT", r"/api/hotspot/password", "Hotspot-Passwort geändert"),
 ]
 
 
