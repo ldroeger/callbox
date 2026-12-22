@@ -116,6 +116,12 @@ DEFAULTS = {
     "admin_numbers": "",
     "notify_restart": True,
     "device_name": "Callbox",
+    "dtmf_enabled": False,
+    "dtmf_trigger_code": "1",
+    "dtmf_stop_code": "0",
+    "dtmf_pin_required": False,
+    "dtmf_timeout_sec": 20,
+    "dtmf_no_input": "trigger",
 }
 
 _settings_cache = {"t": 0.0, "values": dict(DEFAULTS)}
@@ -172,7 +178,7 @@ def find_user(phone: str, country_code: str):
     try:
         conn = db_conn()
         row = conn.execute(
-            "SELECT id, name FROM users WHERE active=1 AND (phone_normalized=? OR phone=?)",
+            "SELECT id, name, call_pin FROM users WHERE active=1 AND (phone_normalized=? OR phone=?)",
             (normalized, phone),
         ).fetchone()
         conn.close()
@@ -329,10 +335,13 @@ def list_audio_devices():
 # ─── Modem ────────────────────────────────────────────────────────────────────
 
 serial_lock = threading.Lock()
+# Während ein Anruf mit Codeeingabe läuft, keine Statusabfragen/SMS – sonst
+# können Tastendruck-Meldungen des Modems zerschnitten werden.
+call_active = threading.Event()
 intercepted_call_lines = queue.Queue()
 ser = None
 
-CALL_INDICATORS = ("RING", "+CRING:", "+CLIP:", "NO CARRIER", "+CIEV: call,0")
+CALL_INDICATORS = ("RING", "+CRING:", "+CLIP:", "NO CARRIER", "+CIEV: call,0", "DTMF:", "VOICE CALL: END")
 
 
 def modem_connect():
@@ -345,7 +354,9 @@ def modem_connect():
             else:
                 ser = serial.Serial(MODEM_PORT, BAUDRATE, timeout=1)
             time.sleep(1)
-            for cmd in (b"AT+CLIP=1\r", b"AT+CRC=1\r", b"AT+COLP=1\r"):
+            # AT+DDET=1: Tastentöne (DTMF) des Anrufers melden – nicht jede Firmware
+            # braucht/kennt das, ein ERROR ist unkritisch.
+            for cmd in (b"AT+CLIP=1\r", b"AT+CRC=1\r", b"AT+COLP=1\r", b"AT+DDET=1\r"):
                 ser.write(cmd)
                 time.sleep(0.3)
             ser.reset_input_buffer()
@@ -377,6 +388,12 @@ def send_at_command(command, wait=0.6, read_time=0.8):
             response += chunk.decode(errors="ignore")
         else:
             time.sleep(0.05)
+    # Angefangene Zeile noch zu Ende lesen, damit keine Meldung zerschnitten wird
+    extra = time.time() + 0.5
+    while response and not response.endswith("\n") and time.time() < extra:
+        chunk = ser.read(ser.in_waiting or 1)
+        if chunk:
+            response += chunk.decode(errors="ignore")
     _extract_call_lines(response)
     return response
 
@@ -424,6 +441,172 @@ def play_announcement(s):
         time.sleep(float(s["announcement_hold_sec"]))
 
 
+# ─── Steuercodes (Tastentöne des Anrufers) ────────────────────────────────────
+
+DTMF_RE = re.compile(r"\+(?:RX)?DTMF:\s*\"?([0-9*#A-D])")
+CALL_END = ("NO CARRIER", "+CIEV: call,0", "VOICE CALL: END")
+
+
+def check_call_pin(stored, pin):
+    import hashlib
+    import hmac
+    if not stored or "$" not in stored:
+        return False
+    salt, digest = stored.split("$", 1)
+    calc = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 50000).hex()
+    return hmac.compare_digest(calc, digest)
+
+
+def s_pin_mask():
+    """Bei PIN-Pflicht die Ziffern nicht ins Log schreiben."""
+    return bool(settings().get("dtmf_pin_required"))
+
+
+def read_dtmf(timeout):
+    """Tasten bis # lesen. Rückgabe (eingegebene Tasten oder None, aufgelegt?)."""
+    keys = ""
+    end = time.time() + timeout
+    while time.time() < end:
+        lines = []
+        while True:
+            try:
+                lines.append(intercepted_call_lines.get_nowait())
+            except queue.Empty:
+                break
+        with serial_lock:
+            raw = ser.readline()
+            if raw and not raw.endswith(b"\n"):
+                raw += ser.readline()  # Zeile kam über die Lesezeitgrenze
+        if raw:
+            lines.append(raw.decode(errors="ignore").strip())
+        for line in lines:
+            m = DTMF_RE.search(line)
+            if m:
+                key = m.group(1)
+                log("DTMF", f"Taste {'*' if keys and s_pin_mask() else key}")
+                if key == "#":
+                    return keys, False
+                keys += key
+                if len(keys) > 20:
+                    return keys, False
+            elif any(x in line for x in CALL_END):
+                return (keys or None), True
+    return (keys or None), False
+
+
+def send_tones(count):
+    """Bestätigungstöne an den Anrufer (2 = OK, 4 = falsch)."""
+    try:
+        with serial_lock:
+            for _ in range(count):
+                send_at_command("AT+VTS=1", wait=0.35, read_time=0.05)
+    except Exception as e:
+        log("DTMF", f"Töne nicht gesendet: {e}")
+
+
+def parse_code(keys, user, s):
+    """Eingabe in Aktion übersetzen: ("trigger"|"stop"|None, Grund)."""
+    if s.get("dtmf_pin_required"):
+        if "*" not in keys:
+            return None, "PIN fehlt"
+        pin, code = keys.rsplit("*", 1)
+        if not check_call_pin(user.get("call_pin"), pin):
+            return None, "PIN falsch" if user.get("call_pin") else "keine PIN hinterlegt"
+    else:
+        code = keys.rsplit("*", 1)[-1]
+    if code == str(s["dtmf_trigger_code"]):
+        return "trigger", None
+    if code == str(s["dtmf_stop_code"]):
+        return "stop", None
+    return None, "unbekannter Code"
+
+
+def trigger_alarm(phone, user, s, via):
+    """Zugeordnete Audiodateien abspielen (Sperrzeit/Ruhezeit beachten)."""
+    key = normalize_phone(phone, s["country_code"])
+    cooldown = float(s["caller_cooldown_sec"] or 0)
+    if cooldown and time.time() - _last_trigger.get(key, 0) < cooldown:
+        log("CALL", f"Sperrzeit aktiv für {user['name']}")
+        log_call(phone, "cooldown", user=user)
+        return
+    audios = audio_for_user(user["id"])
+    files = [os.path.join(AUDIO_PATH, a["filename"]) for a in audios]
+    present = [f for f in files if os.path.exists(f)]
+    if not present:
+        status = "no_audio" if not audios else "missing_file"
+        log("CALL", f"Kein Alarm – {status} für {user['name']}")
+        log_call(phone, status, user=user)
+        audit_event("Alarm NICHT ausgelöst", f"{user['name']} ({via}): {status}")
+        return
+    _last_trigger[key] = time.time()
+    titles = ", ".join(a["title"] for a, f in zip(audios, files) if f in present)
+    if in_quiet_hours(s):
+        log("CALL", "Ruhezeit – keine lokale Wiedergabe")
+        log_call(phone, "quiet", titles, user=user)
+        return
+    player.enqueue(titles, present, repeat=s["repeat_count"], pause=s["repeat_pause_sec"])
+    log_call(phone, "accepted", titles, user=user)
+    audit_event("Alarm ausgelöst", f"{user['name']} ({via}): {titles}")
+
+
+def process_code_call(phone, user, s):
+    call_active.set()
+    try:
+        _process_code_call(phone, user, s)
+    finally:
+        call_active.clear()
+
+
+def _process_code_call(phone, user, s):
+    if s["answer_delay_sec"]:
+        time.sleep(float(s["answer_delay_sec"]))
+    log("CALL", f"Angenommen – {user['name']}, warte auf Code")
+    modem_answer()
+    end = time.time() + float(s["dtmf_timeout_sec"])
+    action, attempts, keys, hung = None, 0, None, False
+    while not hung and time.time() < end:
+        keys, hung = read_dtmf(end - time.time())
+        if keys is None:
+            break
+        action, reason = parse_code(keys, user, s)
+        if action:
+            break
+        attempts += 1
+        log("DTMF", f"Falsche Eingabe von {user['name']}: {reason}")
+        if attempts >= 3:
+            break
+        if not hung:
+            send_tones(4)
+
+    if action:
+        send_tones(2)
+        modem_hangup()
+        if action == "trigger":
+            log("DTMF", f"Alarm per Code von {user['name']}")
+            trigger_alarm(phone, user, s, "Code")
+        else:
+            log("DTMF", f"Stopp per Code von {user['name']}")
+            playing = _get_state("now_playing")
+            player.stop()
+            log_call(phone, "stopped", (playing or {}).get("title"), user=user)
+            audit_event("Alarm gestoppt", f"{user['name']} (Code)" + ("" if playing else " – es lief nichts"))
+        return
+
+    if not hung:
+        if attempts:
+            send_tones(4)
+        modem_hangup()
+    if attempts:
+        log_call(phone, "wrong_code", user=user)
+        audit_event("Falscher Steuercode", f"{user['name']}: {attempts} Fehlversuch(e)")
+    elif s["dtmf_no_input"] == "trigger":
+        log("DTMF", f"Keine Eingabe von {user['name']} – Alarm wird ausgelöst")
+        trigger_alarm(phone, user, s, "Anruf ohne Code")
+    else:
+        log("DTMF", f"Keine Eingabe von {user['name']} – nichts ausgelöst")
+        log_call(phone, "no_code", user=user)
+
+
 def process_call(phone):
     s = settings()
     log("CALL", f"Eingehend: {phone}")
@@ -436,6 +619,10 @@ def process_call(phone):
             log_call(phone, "rejected")
         else:
             log_call(phone, "ignored")
+        return
+
+    if s.get("dtmf_enabled"):
+        process_code_call(phone, user, s)
         return
 
     key = normalize_phone(phone, s["country_code"])
@@ -539,7 +726,7 @@ def status_loop():
     time.sleep(10)
     while True:
         try:
-            if ser is not None:
+            if ser is not None and not call_active.is_set():
                 poll_status_once()
         except Exception as e:
             log("STATUS", f"Abfrage fehlgeschlagen: {e}")
@@ -691,7 +878,7 @@ def alive_due(s, now):
 def check_alive():
     s = settings()
     now = datetime.now()
-    if alive_due(s, now) and not _sms_busy.locked():
+    if alive_due(s, now) and not _sms_busy.locked() and not call_active.is_set():
         # Slot sofort merken: bei Fehlschlag kein Dauerversand, die fehlende
         # SMS ist ja gerade das Warnsignal.
         set_state("alive_last_slot", _alive_slot(s, now))

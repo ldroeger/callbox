@@ -67,7 +67,9 @@ export default function Settings({ reloadPublic }) {
           <Card key={g.id} id={`group-${g.id}`} title={g.label} icon={g.icon}>
             {schema.filter((s) => s.group === g.id).map((spec) => {
               const disabled = (g.id === "quiet" && spec.key !== "quiet_enabled" && !draft.quiet_enabled)
-                || (["alive_day", "alive_time"].includes(spec.key) && !draft.alive_enabled);
+                || (["alive_day", "alive_time"].includes(spec.key) && !draft.alive_enabled)
+                || (g.id === "codes" && spec.key !== "dtmf_enabled" && !draft.dtmf_enabled)
+                || (spec.key === "answer_mode" && draft.dtmf_enabled);
               return (
                 <div key={spec.key} className={`setting ${changed.includes(spec.key) ? "changed" : ""}`}
                   style={{ opacity: disabled ? 0.5 : 1 }}>

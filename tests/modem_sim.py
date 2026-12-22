@@ -6,6 +6,8 @@ SIM7600-Simulator für Tests ohne Hardware.
 - Steuerung per HTTP (Port 7001):
     POST /call?number=+491701234567   eingehenden Anruf simulieren
     GET  /log                         empfangene AT-Befehle (JSON)
+    POST /dtmf?keys=1%23              Tastendrücke des Anrufers (+RXDTMF)
+    POST /hangup                      Anrufer legt auf (NO CARRIER)
     GET  /sms                         gesendete SMS (JSON)
     POST /reset                       Log und SMS leeren
 - SMS an Nummern, die auf 000 enden, schlagen fehl (+CMS ERROR)
@@ -15,6 +17,7 @@ SIM7600-Simulator für Tests ohne Hardware.
 import json
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -119,6 +122,15 @@ class Control(BaseHTTPRequestHandler):
         if url.path == "/call":
             number = parse_qs(url.query).get("number", [""])[0]
             send(f'\r\nRING\r\n\r\n+CLIP: "{number}",145,,,,0\r\n')
+            return self._json({"ok": True})
+        if url.path == "/dtmf":
+            keys = parse_qs(url.query).get("keys", [""])[0]
+            for k in keys:
+                send(f"\r\n+RXDTMF: {k}\r\n")
+                time.sleep(0.15)
+            return self._json({"ok": True})
+        if url.path == "/hangup":
+            send("\r\nNO CARRIER\r\n")
             return self._json({"ok": True})
         if url.path == "/reset":
             with lock:

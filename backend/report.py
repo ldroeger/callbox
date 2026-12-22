@@ -17,6 +17,7 @@ import settings_schema
 STATUS = {
     "accepted": "Abgespielt", "quiet": "Ruhezeit", "rejected": "Abgelehnt", "ignored": "Ignoriert",
     "cooldown": "Sperrzeit", "no_audio": "Kein Audio", "missing_file": "Datei fehlt",
+    "stopped": "Gestoppt (Code)", "wrong_code": "Falscher Code", "no_code": "Kein Code",
 }
 KIND = {"alive": "Lebenszeichen", "test": "Test-Meldung", "restart": "Neustart-Meldung"}
 
@@ -85,6 +86,10 @@ def build(user, system, engine, days=90):
     if mode in ("hotspot", "both"):
         access += "; SSH nur über Hotspot/LAN" if system.get("lock_ssh") else "; SSH nicht eingeschränkt"
 
+    hs = system.get("hotspot") or {}
+    hotspot_txt = (f'{e(hs.get("ssid"))} · Passwort <span class="mono">{e(hs.get("password"))}</span>'
+                   f' · http://{e(hs.get("ip"))}:3000') if hs.get("enabled") and hs.get("ssid") else "nicht eingerichtet"
+
     # ── Abschnitte ──────────────────────────────────────────────────────────
     sect = []
 
@@ -94,7 +99,10 @@ def build(user, system, engine, days=90):
         <dt>Software</dt><dd>Callbox {e(system.get('version'))}</dd>
         <dt>Hostname</dt><dd>{e(system.get('hostname'))}</dd>
         <dt>Zugriff auf die Oberfläche</dt><dd>{e(access)}</dd>
+        <dt>Hotspot (WLAN)</dt><dd>{hotspot_txt}</dd>
         <dt>Modem</dt><dd>{e(system.get('modem_port'))} ({e(system.get('connection_mode'))})</dd>
+        <dt>Modem-Verbindung</dt><dd>{'verbunden' if modem.get('connected') and engine.get('alive') else '<b class="bad">getrennt</b>'}
+            (Stand {dt(modem.get('last_updated'))})</dd>
         <dt>SIM / Netz</dt><dd>{e(modem.get('sim_status'))} · {e(modem.get('operator') or modem.get('network_status'))}
             · Signal {e(modem.get('signal_percent'))} %</dd>
         <dt>Call-Engine</dt><dd>{'läuft' if engine.get('alive') else '<b class="bad">nicht erreichbar</b>'}
@@ -110,7 +118,7 @@ def build(user, system, engine, days=90):
     sect.append(("Einstellungen", table(["Bereich", "Einstellung", "Wert"], rows)))
 
     rows = [[e(u["name"]), f'<span class="mono">{e(u["phone_normalized"] or u["phone"])}</span>',
-             "aktiv" if u["active"] else '<b class="bad">inaktiv</b>',
+             ("aktiv" if u["active"] else '<b class="bad">inaktiv</b>') + (" · PIN" if u.get("call_pin") else ""),
              e(", ".join(by_user.get(u["id"], [])) or None), e(u.get("note"))] for u in users]
     sect.append((f"Berechtigte Rufnummern ({sum(u['active'] for u in users)} aktiv von {len(users)})",
                  table(["Name", "Rufnummer", "Status", "Audio", "Notiz"], rows, "Keine Nutzer eingetragen")))
@@ -192,7 +200,7 @@ def build(user, system, engine, days=90):
 <div class="toolbar"><button onclick="window.print()">Drucken / als PDF speichern</button></div>
 <header>
   <h1>{e(name)} – Anlagendokumentation</h1>
-  <div class="dim">Erstellt am {now:%d.%m.%Y um %H:%M} Uhr von {e(user)} · Callbox {e(system.get('version'))}
+  <div class="dim">Vertraulich – enthält Zugangsdaten zum Callbox-WLAN.<br>Erstellt am {now:%d.%m.%Y um %H:%M} Uhr von {e(user)} · Callbox {e(system.get('version'))}
   · Zeitraum: letzte {days} Tage</div>
 </header>
 {body}

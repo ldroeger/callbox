@@ -16,6 +16,15 @@ def get_conn():
     return conn
 
 
+def hash_call_pin(pin: str) -> str:
+    """Telefon-PIN als salt$hash (PBKDF2) speichern – die Engine prüft mit check_call_pin."""
+    import hashlib
+    import secrets
+    salt = secrets.token_hex(8)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 50000).hex()
+    return f"{salt}${digest}"
+
+
 def now_local():
     return datetime.now().isoformat(timespec="seconds")
 
@@ -143,6 +152,7 @@ def init_db():
     _add_column(conn, "users", "phone_normalized", "TEXT")
     _add_column(conn, "call_log", "user_name", "TEXT")
     _add_column(conn, "call_log", "user_id", "INTEGER")
+    _add_column(conn, "users", "call_pin", "TEXT")  # Hash der Telefon-PIN (Steuercodes)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_call_log_time ON call_log(call_time)")
 
     # Fehlende Einstellungen anlegen (Startwert aus alter .env, sonst Default)

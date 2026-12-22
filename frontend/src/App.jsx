@@ -54,6 +54,9 @@ function Shell({ page, menuOpen, setMenuOpen, deviceName, version, reloadPublic,
   const status = useLoad(() => api.get("/status"), [], 5000);
   const me = useLoad(() => api.get("/auth/me"), []);
   const engine = status.data?.engine;
+  const modem = status.data?.modem;
+  const modemReady = modem?.connected && modem.sim_status === "ready"
+    && ["registered_home", "registered_roaming"].includes(modem.network_status);
 
   const go = (id) => { window.location.hash = `#/${id}`; setMenuOpen(false); window.scrollTo(0, 0); };
   const Page = current.C;
@@ -83,6 +86,15 @@ function Shell({ page, menuOpen, setMenuOpen, deviceName, version, reloadPublic,
               ? <Badge tone="ok" dot>Engine läuft</Badge>
               : <Badge tone="bad" dot>Engine offline</Badge>}
           </div>
+          {status.data && (
+            <div className="row small">
+              {!modem?.connected
+                ? <Badge tone="bad" dot>Modem getrennt</Badge>
+                : !modemReady
+                  ? <Badge tone="warn" dot>Modem: {modem.sim_status !== "ready" ? "SIM nicht bereit" : "kein Netz"}</Badge>
+                  : <Badge tone="ok" dot>Modem · {modem.operator || "Netz"} · {modem.signal_percent ?? "–"} %</Badge>}
+            </div>
+          )}
           <Button variant="ghost" icon="logout" onClick={onLogout} style={{ justifyContent: "flex-start" }}>
             Abmelden {me.data && <span className="dim">({me.data.username})</span>}
           </Button>
@@ -115,6 +127,16 @@ function Shell({ page, menuOpen, setMenuOpen, deviceName, version, reloadPublic,
             <Notice tone="bad">
               Die Call-Engine meldet sich nicht. Anrufe werden gerade nicht verarbeitet.
               Prüfen mit <span className="mono">docker compose logs call-engine</span>.
+            </Notice>
+          )}
+          {status.data && engine?.alive && !modemReady && (
+            <Notice tone="bad">
+              {!modem?.connected
+                ? "Das Modem ist nicht verbunden – Anrufe und SMS sind gerade nicht möglich."
+                : modem.sim_status !== "ready"
+                  ? "Die SIM-Karte ist nicht bereit (PIN?) – Anrufe und SMS sind gerade nicht möglich."
+                  : "Das Modem ist in keinem Mobilfunknetz eingebucht – Anrufe und SMS sind gerade nicht möglich."}{" "}
+              <a href="#/dashboard" onClick={() => go("dashboard")}>Details in der Übersicht</a>.
             </Notice>
           )}
           <Page status={status} go={go} reloadPublic={reloadPublic} me={me} />

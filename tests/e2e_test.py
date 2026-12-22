@@ -131,6 +131,27 @@ def call(number):
     return entry, sim_log()
 
 
+def call_keys(number, keys=None, hangup_after=None):
+    """Anruf mit Tastendrücken: Engine nimmt an, dann werden die Tasten gesendet."""
+    before = last_log_id()
+    sim_reset()
+    req("POST", SIM + f"/call?number={urllib.request.quote(number)}", b"", token=False)
+    wait_for(lambda: "ATA" in sim_log(), timeout=10)
+    time.sleep(0.5)
+    if keys:
+        req("POST", SIM + f"/dtmf?keys={urllib.request.quote(keys)}", b"", token=False)
+    if hangup_after is not None:
+        time.sleep(hangup_after)
+        req("POST", SIM + "/hangup", b"", token=False)
+
+    def new_entry():
+        logs = api("GET", "/logs?limit=1")[1]
+        return logs[0] if logs and logs[0]["id"] > before else None
+    entry = wait_for(new_entry, timeout=25)
+    time.sleep(1.0)
+    return entry, sim_log()
+
+
 def settings(**values):
     code, res = api("PUT", "/settings", {"values": values})
     assert code == 200, res
@@ -294,12 +315,53 @@ def main():
     check("Anderer Wochentag: keine Meldung", req("GET", SIM + "/sms", token=False)[1]["sms"] == [])
     settings(alive_enabled=False, admin_numbers="")
 
+    print("\nSteuercodes (Telefontastatur)")
+    code, res = api("PUT", "/settings", {"values": {"dtmf_trigger_code": "5", "dtmf_stop_code": "5"}})
+    check("Gleicher Auslöse-/Stopp-Code abgewiesen", code == 400 and "dtmf_stop_code" in res["detail"]["fields"])
+    settings(dtmf_enabled=True, dtmf_trigger_code="1", dtmf_stop_code="0", dtmf_timeout_sec=6,
+             dtmf_no_input="nothing", reject_unknown=True)
+    entry, log = call_keys("+491701234567", "1#")
+    check("Code 1#: Alarm ausgelöst", entry and entry["status"] == "accepted", entry)
+    check("Code 1#: angenommen, 2 Bestätigungstöne, aufgelegt",
+          "ATA" in log and log.count("AT+VTS=1") == 2 and "AT+CHUP" in log, log)
+    entry, log = call_keys("+491701234567", "0#")
+    check("Code 0#: Alarm gestoppt", entry and entry["status"] == "stopped", entry)
+    entry, log = call_keys("+491701234567", "9#9#9#")
+    check("3x falscher Code: abgewiesen", entry and entry["status"] == "wrong_code", entry)
+    check("Falscher Code: Fehlertöne", log.count("AT+VTS=1") >= 8, log)
+    entry, _ = call_keys("+491701234567", None, hangup_after=1)
+    check("Ohne Eingabe aufgelegt ('Nichts tun'): kein Alarm", entry and entry["status"] == "no_code", entry)
+    settings(dtmf_no_input="trigger")
+    entry, _ = call_keys("+491701234567", None, hangup_after=1)
+    check("Ohne Eingabe aufgelegt ('Alarm auslösen'): Alarm", entry and entry["status"] == "accepted", entry)
+    entry, log = call_keys("+4930999999", "1#")
+    check("Unbekannte Nummer: Code wirkungslos", entry["status"] == "rejected" and "ATA" not in log, log)
+
+    settings(dtmf_pin_required=True, dtmf_no_input="nothing")
+    entry, _ = call_keys("+491701234567", "1#")
+    check("PIN verlangt, keine PIN: abgewiesen", entry["status"] == "wrong_code", entry)
+    check("Telefon-PIN Format geprüft",
+          api("PUT", f"/users/{uid}", {"name": "Max Muster", "phone": "0170 1234567", "call_pin": "12"})[0] == 400)
+    api("PUT", f"/users/{uid}", {"name": "Max Muster", "phone": "0170 1234567", "call_pin": "4711"})
+    u = next(x for x in api("GET", "/users")[1] if x["id"] == uid)
+    check("Telefon-PIN gesetzt, nicht auslesbar", u["has_pin"] and "call_pin" not in u, u)
+    entry, _ = call_keys("+491701234567", "1234*1#")
+    check("Falsche PIN: abgewiesen", entry["status"] == "wrong_code", entry)
+    entry, _ = call_keys("+491701234567", "4711*1#")
+    check("Richtige PIN + Code: Alarm", entry["status"] == "accepted", entry)
+    entry, _ = call_keys("+491701234567", "4711*0#")
+    check("Richtige PIN + Stopp-Code: gestoppt", entry["status"] == "stopped", entry)
+    api("PUT", f"/users/{uid}", {"name": "Max Muster", "phone": "0170 1234567", "call_pin": ""})
+    check("Telefon-PIN entfernt", not next(x for x in api("GET", "/users")[1] if x["id"] == uid)["has_pin"])
+    settings(dtmf_enabled=False, dtmf_pin_required=False)
+
     print("\nAudit & Dokumentation")
     audit_rows = api("GET", "/audit?limit=1000")[1]
     actions = [r["action"] for r in audit_rows]
     for expected in ("Anmeldung", "Anmeldung fehlgeschlagen", "Nutzer angelegt", "Audio hochgeladen",
                      "Audio-Zuordnung geändert", "Einstellungen geändert", "SIM-PIN eingegeben",
-                     "Test-SMS gesendet", "Lebenszeichen-SMS gesendet", "Call-Engine gestartet"):
+                     "Test-SMS gesendet", "Lebenszeichen-SMS gesendet", "Call-Engine gestartet",
+                     "Alarm ausgelöst", "Alarm gestoppt", "Falscher Steuercode"):
         check(f"Audit enthält „{expected}“", expected in actions, sorted(set(actions)))
     s_entry = next((r for r in audit_rows if r["action"] == "Einstellungen geändert"
                     and "Verhalten bei bekannten" in (r["detail"] or "")), None)

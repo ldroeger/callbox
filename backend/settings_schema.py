@@ -14,6 +14,7 @@ GROUPS = [
     {"id": "numbers",  "label": "Rufnummern",      "icon": "hash"},
     {"id": "playback", "label": "Wiedergabe",      "icon": "speaker"},
     {"id": "quiet",    "label": "Ruhezeiten",      "icon": "moon"},
+    {"id": "codes",    "label": "Steuercodes",     "icon": "hash"},
     {"id": "monitor",  "label": "Überwachung",     "icon": "shield"},
     {"id": "modem",    "label": "Modem",           "icon": "antenna"},
     {"id": "system",   "label": "System",          "icon": "gear"},
@@ -121,6 +122,46 @@ SCHEMA = [
     {
         "key": "quiet_end", "group": "quiet", "type": "time", "default": "07:00",
         "label": "Ende",
+    },
+
+    # ─── Steuercodes (Telefontastatur / DTMF) ────────────────────────────────
+    {
+        "key": "dtmf_enabled", "group": "codes", "type": "bool", "default": False,
+        "label": "Steuercodes per Telefontastatur",
+        "help": "Die Callbox nimmt Anrufe berechtigter Nummern an und wartet auf einen Code mit # am Ende: "
+                "z. B. 1# löst den Alarm aus, 0# stoppt ihn. Zwei Töne bestätigen, vier Töne = falsch. "
+                "Ersetzt die Einstellung „Verhalten bei bekannten Anrufern“.",
+    },
+    {
+        "key": "dtmf_trigger_code", "group": "codes", "type": "text", "default": "1",
+        "pattern": r"^\d{1,6}$", "label": "Code „Alarm auslösen“",
+        "help": "1–6 Ziffern, beim Anruf mit # abschließen.",
+    },
+    {
+        "key": "dtmf_stop_code", "group": "codes", "type": "text", "default": "0",
+        "pattern": r"^\d{1,6}$", "label": "Code „Stopp / Entwarnung“",
+        "help": "Stoppt die laufende Durchsage sofort – von jeder berechtigten Nummer aus.",
+    },
+    {
+        "key": "dtmf_pin_required", "group": "codes", "type": "bool", "default": False,
+        "label": "Persönliche PIN verlangen",
+        "help": "Dann wird PIN * Code # eingegeben, z. B. 4711*1#. Die PIN wird pro Nutzer festgelegt; "
+                "Nutzer ohne PIN können dann nichts auslösen.",
+    },
+    {
+        "key": "dtmf_timeout_sec", "group": "codes", "type": "number", "default": 20,
+        "min": 5, "max": 60, "step": 1, "unit": "s",
+        "label": "Wartezeit auf die Eingabe",
+    },
+    {
+        "key": "dtmf_no_input", "group": "codes", "type": "select", "default": "trigger",
+        "label": "Ohne Eingabe",
+        "options": [
+            {"value": "trigger", "label": "Alarm auslösen"},
+            {"value": "nothing", "label": "Nichts tun"},
+        ],
+        "help": "Was passiert, wenn der Anrufer innerhalb der Wartezeit keinen Code eingibt oder vorher auflegt. "
+                "„Alarm auslösen“ hilft, wenn in der Notsituation niemand tippen kann.",
     },
 
     # ─── Überwachung ─────────────────────────────────────────────────────────

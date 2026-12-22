@@ -144,6 +144,20 @@ class UserIn(BaseModel):
     phone: str
     note: Optional[str] = None
     active: Optional[bool] = None
+    # Telefon-PIN für Steuercodes: None = unverändert, "" = entfernen, 4–8 Ziffern = setzen
+    call_pin: Optional[str] = None
+
+
+def _pin_update(data: UserIn):
+    """(sql_fragment, args) für die Telefon-PIN oder (None, None), wenn unverändert."""
+    if data.call_pin is None:
+        return None, None
+    pin = data.call_pin.strip()
+    if pin == "":
+        return "call_pin=NULL", ()
+    if not re.fullmatch(r"\d{4,8}", pin):
+        raise HTTPException(400, "Telefon-PIN: 4–8 Ziffern")
+    return "call_pin=?", (database.hash_call_pin(pin),)
 
 
 def _clean_user(data: UserIn):
@@ -180,6 +194,7 @@ def get_users(user=Depends(require_auth)):
         by_user.setdefault(link["user_id"], []).append(link["audio_id"])
     st = {s["user_id"]: s for s in stats}
     for u in users:
+        u["has_pin"] = bool(u.pop("call_pin", None))
         u["audio_ids"] = by_user.get(u["id"], [])
         u["calls"] = st[u["id"]]["calls"] if u["id"] in st else 0
         u["last_call"] = st[u["id"]]["last_call"] if u["id"] in st else None
@@ -192,12 +207,15 @@ def create_user(data: UserIn, user=Depends(require_auth)):
     conn = database.get_conn()
     try:
         _ensure_unique(conn, normalized)
+        pin_sql, pin_args = _pin_update(data)
         cur = conn.execute(
             "INSERT INTO users (name, phone, phone_normalized, note, active) VALUES (?,?,?,?,?)",
             (name, phone, normalized, note, 0 if data.active is False else 1),
         )
+        if pin_sql:
+            conn.execute(f"UPDATE users SET {pin_sql} WHERE id=?", (*pin_args, cur.lastrowid))
         conn.commit()
-        audit.note(detail=f"{name} ({normalized})")
+        audit.note(detail=f"{name} ({normalized})" + ("; Telefon-PIN gesetzt" if pin_sql and pin_args else ""))
         return {"ok": True, "id": cur.lastrowid}
     except sqlite3.IntegrityError:
         raise HTTPException(400, "Diese Nummer ist bereits eingetragen")
@@ -214,7 +232,11 @@ def update_user(user_id: int, data: UserIn, user=Depends(require_auth)):
             raise HTTPException(404, "Nutzer nicht gefunden")
         _ensure_unique(conn, normalized, user_id)
         old = conn.execute("SELECT name, phone_normalized, active FROM users WHERE id=?", (user_id,)).fetchone()
-        audit.note(detail=f"{old['name']} ({old['phone_normalized']}) → {name} ({normalized})")
+        pin_sql, pin_args = _pin_update(data)
+        pin_txt = "" if pin_sql is None else ("; Telefon-PIN entfernt" if "NULL" in pin_sql else "; Telefon-PIN gesetzt")
+        audit.note(detail=f"{old['name']} ({old['phone_normalized']}) → {name} ({normalized}){pin_txt}")
+        if pin_sql:
+            conn.execute(f"UPDATE users SET {pin_sql} WHERE id=?", (*pin_args, user_id))
         conn.execute(
             "UPDATE users SET name=?, phone=?, phone_normalized=?, note=?, "
             "active=COALESCE(?, active) WHERE id=?",
@@ -586,6 +608,14 @@ def get_status(user=Depends(require_auth)):
         days.append({"date": d, "accepted": row.get("accepted") or 0, "other": row.get("other") or 0})
     result["per_day"] = days
     result["engine"] = _engine_summary()
+    m = database.get_modem_status() or {}
+    result["modem"] = {
+        # Nur verlässlich, solange die Engine lebt – sonst gilt das Modem als getrennt
+        "connected": bool(m.get("connected")) and result["engine"]["alive"],
+        "sim_status": m.get("sim_status"), "network_status": m.get("network_status"),
+        "operator": m.get("operator"), "signal_percent": m.get("signal_percent"),
+        "updated_at": m.get("last_updated"),
+    }
     result["announcement"] = _find_announcement_path() is not None
     return result
 
@@ -644,6 +674,9 @@ def put_settings(data: SettingsUpdate, user=Depends(require_auth)):
             cleaned[key] = settings_schema.validate(key, value)
         except ValueError as e:
             errors[key] = str(e)
+    merged = {**database.get_settings(), **cleaned}
+    if "dtmf_stop_code" not in errors and merged["dtmf_trigger_code"] == merged["dtmf_stop_code"]:
+        errors["dtmf_stop_code"] = "Auslöse- und Stopp-Code müssen sich unterscheiden"
     if errors:
         raise HTTPException(400, {"message": "Bitte Eingaben prüfen", "fields": errors})
     before = database.get_settings()
@@ -718,6 +751,7 @@ def hotspot_status(user=Depends(require_auth)):
     configured = code2 == 0 and "Callbox-Hotspot" in out2
     return {"active": active, "configured": configured, "access_mode": ACCESS_MODE,
             "ssid": os.environ.get("HOTSPOT_SSID") or None,
+            "password": os.environ.get("HOTSPOT_PASS") or None,
             "ip": os.environ.get("HOTSPOT_IP", "192.168.4.1")}
 
 
@@ -765,6 +799,9 @@ def get_report(days: int = 90, user=Depends(require_auth)):
     days = min(max(days, 1), 3650)
     system = system_info(user)
     system["announcement"] = _find_announcement_path() is not None
+    system["hotspot"] = {"ssid": os.environ.get("HOTSPOT_SSID"), "password": os.environ.get("HOTSPOT_PASS"),
+                         "ip": os.environ.get("HOTSPOT_IP", "192.168.4.1"),
+                         "enabled": os.environ.get("HOTSPOT_ENABLED") == "true"}
     html = report.build(user, system, system["engine"], days)
     audit.write(user, "Dokumentation erzeugt", f"Zeitraum {days} Tage", None)
     return HTMLResponse(html)

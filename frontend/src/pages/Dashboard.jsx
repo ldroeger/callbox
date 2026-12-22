@@ -192,6 +192,17 @@ function PinEntry({ onDone }) {
   );
 }
 
+function Secret({ value }) {
+  const [show, setShow] = useState(false);
+  if (!value) return "–";
+  return (
+    <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+      <span className="mono">{show ? value : "••••••••••••"}</span>
+      <Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? "Verbergen" : "Anzeigen"}</Button>
+    </span>
+  );
+}
+
 function HotspotCard() {
   const { toast } = useUi();
   const hs = useLoad(() => api.get("/hotspot").catch(() => null), [], 10000);
@@ -217,6 +228,7 @@ function HotspotCard() {
       actions={h.active ? <Badge tone="ok" dot>Aktiv</Badge> : <Badge tone="mute">Aus</Badge>}>
       <dl className="kv">
         <dt>WLAN-Name</dt><dd>{h.ssid || "–"}</dd>
+        <dt>Passwort</dt><dd><Secret value={h.password} /></dd>
         <dt>Adresse</dt><dd className="mono">http://{h.ip}:3000</dd>
       </dl>
       {h.access_mode === "hotspot" || h.access_mode === "both" ? (

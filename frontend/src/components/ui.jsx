@@ -285,6 +285,9 @@ export const CALL_STATUS = {
   cooldown: { label: "Sperrzeit", tone: "warn" },
   no_audio: { label: "Kein Audio", tone: "warn" },
   missing_file: { label: "Datei fehlt", tone: "warn" },
+  stopped: { label: "Gestoppt", tone: "ok" },
+  wrong_code: { label: "Falscher Code", tone: "bad" },
+  no_code: { label: "Kein Code", tone: "mute" },
 };
 
 export const CallStatus = ({ status }) => {

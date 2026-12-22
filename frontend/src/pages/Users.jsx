@@ -50,6 +50,7 @@ export default function Users() {
                   <td>
                     <div style={{ fontWeight: 600 }}>{u.name}</div>
                     {u.note && <div className="dim small">{u.note}</div>}
+                    {u.has_pin && <Badge tone="mute">PIN</Badge>}
                   </td>
                   <td>
                     <div className="mono nowrap">{u.phone}</div>
@@ -96,6 +97,7 @@ function UserDialog({ user, audio, onClose, onSaved }) {
   const [form, setForm] = useState({
     name: user.name || "", phone: user.phone || "", note: user.note || "",
     active: user.active ?? true, audio_ids: user.audio_ids || [],
+    pin: "", removePin: false,
   });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -111,6 +113,8 @@ function UserDialog({ user, audio, onClose, onSaved }) {
     setError("");
     try {
       const body = { name: form.name, phone: form.phone, note: form.note, active: !!form.active };
+      if (form.pin) body.call_pin = form.pin;
+      else if (form.removePin) body.call_pin = "";
       let id = user.id;
       if (isNew) id = (await api.post("/users", body)).id;
       else await api.put(`/users/${id}`, body);
@@ -137,6 +141,21 @@ function UserDialog({ user, audio, onClose, onSaved }) {
         <Field label="Rufnummer" error={error} hint="Beliebiges Format: 0170 1234567, +49 170 1234567 …">
           <input className={`input mono ${error ? "invalid" : ""}`} value={form.phone} onChange={set("phone")}
             placeholder="+49 170 1234567" inputMode="tel" />
+        </Field>
+        <Field label="Telefon-PIN für Steuercodes (optional)"
+          hint={user.has_pin && !form.removePin
+            ? "PIN ist gesetzt – leer lassen, um sie zu behalten."
+            : "4–8 Ziffern. Nur nötig, wenn unter Einstellungen → Steuercodes eine PIN verlangt wird."}>
+          <div className="row" style={{ flexWrap: "nowrap" }}>
+            <input className="input mono" type="password" inputMode="numeric" autoComplete="new-password"
+              maxLength={8} value={form.pin} placeholder={user.has_pin ? "••••" : ""}
+              onChange={(e) => setForm((f) => ({ ...f, pin: e.target.value.replace(/\D/g, ""), removePin: false }))} />
+            {user.has_pin && (
+              <Button size="sm" variant="ghost" onClick={() => setForm((f) => ({ ...f, pin: "", removePin: !f.removePin }))}>
+                {form.removePin ? "Behalten" : "PIN entfernen"}
+              </Button>
+            )}
+          </div>
         </Field>
         <Field label="Notiz (optional)">
           <input className="input" value={form.note} onChange={set("note")} placeholder="z. B. Lieferant, Hausmeister" />

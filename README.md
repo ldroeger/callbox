@@ -61,6 +61,7 @@ Erreichbar unter `http://<Pi-IP>:3000` bzw. `http://<hostname>.local:3000`.
 | Rufnummern | Landesvorwahl – `0170…`, `+49170…` und `0049170…` gelten als dieselbe Nummer |
 | Wiedergabe | Ausgabegerät (Liste vom Gerät) · Mono/Stereo · Lautstärke 0–150 % · Wiederholungen · Pause · Maximaldauer |
 | Ruhezeiten | Zeitraum, in dem Anrufe protokolliert, aber nichts abgespielt wird |
+| Steuercodes | Anrufen und per Tastatur `1#` (Alarm) bzw. `0#` (Stopp) tippen · optional persönliche PIN (`4711*1#`) · Bestätigungstöne · Verhalten ohne Eingabe |
 | Überwachung | Lebenszeichen-SMS (z. B. jeden Montag 08:00) · Empfänger · Neustart-Meldung · Test-SMS-Knopf |
 | Modem | Abfrageintervall |
 | System | Gerätename · Aufbewahrung des Protokolls |
