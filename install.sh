@@ -207,6 +207,12 @@ write_modem_device "$INSTALL_DIR/.env"
 # shellcheck disable=SC1091
 source "$INSTALL_DIR/.env"
 log "Modem-Gerät: ${MODEM_DEVICE}"
+apply_access_mode "$INSTALL_DIR/.env"
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  log "Zugriff nur über Hotspot ${HOTSPOT_SSID} (Firewall aktiv)"
+else
+  warn "Web-Oberfläche ist aus dem ganzen Netzwerk erreichbar (ACCESS_MODE=network)"
+fi
 
 # ─── Step 5: Docker Build & Start ─────────────────────────────────────────────
 
@@ -225,7 +231,7 @@ fi
 
 # Kurz prüfen, ob die Web-Oberfläche antwortet
 for i in $(seq 1 30); do
-  if curl -fs "http://127.0.0.1:${WEB_PORT:-3000}/api/health" >/dev/null 2>&1; then
+  if curl -fs "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
     log "Web-Oberfläche antwortet"
     break
   fi
@@ -268,6 +274,9 @@ log "Autostart aktiv (startet nach jedem Neustart)"
 # ─── Done ─────────────────────────────────────────────────────────────────────
 
 IP=$(hostname -I | awk '{print $1}')
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  IP="${HOTSPOT_IP}"
+fi
 
 echo ""
 echo -e "${GREEN}${BOLD}"
@@ -276,6 +285,9 @@ echo "║        INSTALLATION ERFOLGREICH ABGESCHLOSSEN ✓      ║"
 echo "╠══════════════════════════════════════════════════════╣"
 echo "║                                                      ║"
 echo -e "║  🌐 Web-Oberfläche:  ${CYAN}http://${IP}:3000${GREEN}${BOLD}           ║"
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  echo -e "║  📶 Nur über WLAN:   ${CYAN}${HOTSPOT_SSID}${GREEN}${BOLD}"
+fi
 echo "║                                                      ║"
 echo -e "║  👤 Benutzer:        ${CYAN}${ADMIN_USER}${GREEN}${BOLD}"
 printf  "║  🔑 Passwort:        %-37s║\n" "${ADMIN_PASS}"

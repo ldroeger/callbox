@@ -217,12 +217,21 @@ function HotspotCard() {
       actions={h.active ? <Badge tone="ok" dot>Aktiv</Badge> : <Badge tone="mute">Aus</Badge>}>
       <dl className="kv">
         <dt>WLAN-Name</dt><dd>{h.ssid || "–"}</dd>
-        <dt>Adresse</dt><dd className="mono">http://{h.ip}</dd>
+        <dt>Adresse</dt><dd className="mono">http://{h.ip}:3000</dd>
       </dl>
-      <p className="dim small">Startet automatisch, wenn kein bekanntes WLAN erreichbar ist.</p>
-      <Button loading={busy} onClick={toggle} variant={h.active ? "danger" : undefined}>
-        {h.active ? "Hotspot stoppen" : "Hotspot starten"}
-      </Button>
+      {h.access_mode === "hotspot" ? (
+        <p className="dim small">
+          <Icon name="shield" size={14} /> Einziger Zugang zur Callbox: Die Oberfläche ist nur aus diesem WLAN
+          erreichbar und kann aus dem Schul-/LAN-Netz nicht bedient oder abgeschaltet werden.
+        </p>
+      ) : (
+        <>
+          <p className="dim small">Startet automatisch, wenn kein bekanntes WLAN erreichbar ist.</p>
+          <Button loading={busy} onClick={toggle} variant={h.active ? "danger" : undefined}>
+            {h.active ? "Hotspot stoppen" : "Hotspot starten"}
+          </Button>
+        </>
+      )}
     </Card>
   );
 }

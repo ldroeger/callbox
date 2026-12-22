@@ -49,6 +49,9 @@ services:
     build: ./frontend
     container_name: callbox-frontend
     restart: always
+    environment:
+      ACCESS_MODE: ${ACCESS_MODE:-network}
+      HOTSPOT_IP: ${HOTSPOT_IP:-192.168.4.1}
     ports:
       - "${WEB_PORT:-3000}:3000"
     depends_on:

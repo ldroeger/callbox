@@ -101,6 +101,12 @@ DEFAULTS = {
     "quiet_end": "07:00",
     "status_interval_sec": 15,
     "log_retention_days": 30,
+    "alive_enabled": False,
+    "alive_day": "0",
+    "alive_time": "08:00",
+    "admin_numbers": "",
+    "notify_restart": True,
+    "device_name": "Callbox",
 }
 
 _settings_cache = {"t": 0.0, "values": dict(DEFAULTS)}
@@ -531,6 +537,176 @@ def status_loop():
         time.sleep(max(5, float(settings()["status_interval_sec"])))
 
 
+# ─── SMS & Lebenszeichen ──────────────────────────────────────────────────────
+
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+_TRANSLIT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue",
+                           "ß": "ss", "–": "-", "—": "-", "„": '"', "“": '"', "·": "-", "%": "%"})
+
+
+def sms_text(text: str) -> bytes:
+    """Auf sicheres ASCII bringen (GSM-Zeichensatz) und auf 160 Zeichen kürzen."""
+    text = text.translate(_TRANSLIT).encode("ascii", "replace").decode()
+    return text[:160].encode("ascii")
+
+
+def _read_until(predicate, timeout):
+    resp = ""
+    end = time.time() + timeout
+    while time.time() < end:
+        chunk = ser.read(ser.in_waiting or 1)
+        if chunk:
+            resp += chunk.decode(errors="ignore")
+            if predicate(resp):
+                break
+        else:
+            time.sleep(0.05)
+    _extract_call_lines(resp)
+    return resp
+
+
+def send_sms(number: str, text: str) -> bool:
+    if ser is None:
+        return False
+    try:
+        with serial_lock:
+            send_at_command("AT+CMGF=1", wait=0.3, read_time=0.4)
+            send_at_command('AT+CSCS="GSM"', wait=0.3, read_time=0.4)
+            ser.write(f'AT+CMGS="{number}"\r'.encode())
+            resp = _read_until(lambda r: ">" in r or "ERROR" in r, 8)
+            if ">" not in resp:
+                ser.write(b"\x1b")  # Eingabe abbrechen
+                log("SMS", f"Kein Eingabe-Prompt für {number}: {resp.strip()[:80]}")
+                return False
+            ser.write(sms_text(text) + b"\x1a")
+            # bis zur vollständigen Endzeile lesen ("OK" bzw. "+CMS ERROR: 500")
+            resp = _read_until(lambda r: ("+CMGS" in r and "\nOK" in r)
+                               or re.search(r"ERROR[^\r\n]*\r?\n", r), 60)
+        ok = "+CMGS" in resp
+        log("SMS", f"An {number}: {'gesendet' if ok else 'FEHLER ' + resp.strip()[:80]}")
+        return ok
+    except Exception as e:
+        log("SMS", f"An {number} fehlgeschlagen: {e}")
+        return False
+
+
+def admin_numbers(s):
+    return [normalize_phone(n, s["country_code"])
+            for n in re.split(r"[,;\n]+", s.get("admin_numbers") or "") if n.strip()]
+
+
+def next_alive_text(s, now):
+    if s["alive_day"] == "daily":
+        return f"morgen {s['alive_time']}"
+    target = int(s["alive_day"])
+    days = (target - now.weekday()) % 7 or 7
+    nxt = now + timedelta(days=days)
+    return f"{WEEKDAYS[target]} {nxt:%d.%m.} {s['alive_time']}"
+
+
+def status_text(kind):
+    s = settings()
+    now = datetime.now()
+    try:
+        conn = db_conn()
+        m = dict(conn.execute("SELECT * FROM modem_status WHERE id=1").fetchone() or {})
+        since = (now - timedelta(days=7)).isoformat()
+        calls = conn.execute("SELECT COUNT(*) FROM call_log WHERE call_time >= ?", (since,)).fetchone()[0]
+        played = conn.execute("SELECT COUNT(*) FROM call_log WHERE call_time >= ? AND status='accepted'",
+                              (since,)).fetchone()[0]
+        conn.close()
+    except sqlite3.Error:
+        m, calls, played = {}, "?", "?"
+    sim = "OK" if m.get("sim_status") == "ready" else (m.get("sim_status") or "?")
+    net = m.get("operator") or m.get("network_status") or "?"
+    sig = f"{m['signal_percent']}%" if m.get("signal_percent") is not None else "?"
+    head = {"alive": "OK", "test": "TEST", "restart": "NEUSTART"}[kind]
+    text = (f"{s['device_name']} {head} {now:%d.%m. %H:%M}: Signal {sig}, Netz {net}, SIM {sim}. "
+            f"7 Tage: {calls} Anrufe, {played} abgespielt.")
+    if s["alive_enabled"]:
+        text += f" Naechste Meldung {next_alive_text(s, now)}."
+    return text
+
+
+_sms_busy = threading.Lock()
+
+
+def send_status_sms(kind, cmd_id=None):
+    """Statusmeldung an alle Empfänger; Ergebnis in engine_state (und ggf. im Auftrag)."""
+    with _sms_busy:
+        s = settings()
+        numbers = admin_numbers(s)
+        text = status_text(kind)
+        results = [{"number": n, "ok": send_sms(n, text)} for n in numbers]
+        ok = sum(r["ok"] for r in results)
+        set_state("alive_last", {
+            "at": datetime.now().isoformat(timespec="seconds"), "kind": kind,
+            "slot": _alive_slot(s, datetime.now()) if kind == "alive" else None,
+            "results": results, "ok": ok, "total": len(results), "text": text,
+        })
+        if cmd_id is not None:
+            result = "no_numbers" if not numbers else f"sent {ok}/{len(numbers)}"
+            db_exec("UPDATE engine_commands SET result=? WHERE id=?", (result, cmd_id))
+        return ok
+
+
+def _alive_slot(s, now):
+    return f"{now:%Y-%m-%d} {s['alive_time']}"
+
+
+def _get_state(key):
+    try:
+        conn = db_conn()
+        row = conn.execute("SELECT value FROM engine_state WHERE key=?", (key,)).fetchone()
+        conn.close()
+        return json.loads(row["value"]) if row and row["value"] else None
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def alive_due(s, now):
+    """Ist jetzt ein Lebenszeichen fällig, das noch nicht gesendet wurde?"""
+    if not s.get("alive_enabled") or not admin_numbers(s):
+        return False
+    if s["alive_day"] != "daily" and str(now.weekday()) != str(s["alive_day"]):
+        return False
+    if now.strftime("%H:%M") < s["alive_time"]:
+        return False
+    last = _get_state("alive_last_slot")
+    return last != _alive_slot(s, now)
+
+
+def check_alive():
+    s = settings()
+    now = datetime.now()
+    if alive_due(s, now) and not _sms_busy.locked():
+        # Slot sofort merken: bei Fehlschlag kein Dauerversand, die fehlende
+        # SMS ist ja gerade das Warnsignal.
+        set_state("alive_last_slot", _alive_slot(s, now))
+        log("SMS", "Lebenszeichen fällig")
+        threading.Thread(target=send_status_sms, args=("alive",), daemon=True).start()
+
+
+def restart_notice():
+    """Nach dem Start melden, sobald SIM und Netz bereit sind (max. 10 Min. warten)."""
+    s = settings()
+    if not s.get("notify_restart") or not admin_numbers(s):
+        return
+    end = time.time() + 600
+    while time.time() < end:
+        try:
+            conn = db_conn()
+            m = conn.execute("SELECT sim_status, network_status_code FROM modem_status WHERE id=1").fetchone()
+            conn.close()
+            if m and m["sim_status"] == "ready" and m["network_status_code"] in (1, 5):
+                send_status_sms("restart")
+                return
+        except sqlite3.Error:
+            pass
+        time.sleep(10)
+    log("SMS", "Neustart-Meldung nicht gesendet: SIM/Netz nicht bereit")
+
+
 # ─── Aufträge aus der Web-Oberfläche ──────────────────────────────────────────
 
 def handle_pin():
@@ -569,6 +745,13 @@ def handle_commands():
         elif r["type"] == "stop":
             player.stop()
             result = "stopped"
+        elif r["type"] == "send_test_sms":
+            # Erst als laufend markieren, dann im Hintergrund senden; das
+            # Ergebnis überschreibt danach "running".
+            db_exec("UPDATE engine_commands SET processed=1, result='running' WHERE id=?", (r["id"],))
+            threading.Thread(target=send_status_sms, args=("test", r["id"]), daemon=True).start()
+            log("WEB", "Auftrag send_test_sms gestartet")
+            continue
         db_exec("UPDATE engine_commands SET processed=1, result=? WHERE id=?", (result, r["id"]))
         log("WEB", f"Auftrag {r['type']}: {result}")
 
@@ -594,6 +777,7 @@ def housekeeping_loop():
                 last_cleanup = now
             handle_pin()
             handle_commands()
+            check_alive()
         except Exception as e:
             log("ENGINE", f"Hintergrundfehler: {e}")
         time.sleep(1)
@@ -659,4 +843,5 @@ if __name__ == "__main__":
     set_state("now_playing", None)
     threading.Thread(target=housekeeping_loop, daemon=True).start()
     threading.Thread(target=status_loop, daemon=True).start()
+    threading.Thread(target=restart_notice, daemon=True).start()
     listen()

@@ -23,6 +23,7 @@ AUDIO_PATH = os.environ.get("AUDIO_PATH", "/app/audio")
 AUDIO_EXTS = (".mp3", ".wav", ".ogg")
 MAX_UPLOAD_MB = 50
 ENGINE_TIMEOUT_SEC = 30
+ACCESS_MODE = os.environ.get("ACCESS_MODE", "network")
 
 app = FastAPI(title="Callbox API", version=VERSION)
 
@@ -68,7 +69,8 @@ def health():
 @app.get("/api/public")
 def public_info():
     """Infos für den Login-Bildschirm (ohne Anmeldung)."""
-    return {"device_name": database.get_settings()["device_name"], "version": VERSION}
+    return {"device_name": database.get_settings()["device_name"], "version": VERSION,
+            "access_mode": ACCESS_MODE}
 
 
 # ─── Anmeldung ───────────────────────────────────────────────────────────────
@@ -386,6 +388,13 @@ def engine_stop(user=Depends(require_auth)):
     return {"ok": True, "command_id": database.queue_engine_command("stop")}
 
 
+@app.post("/api/monitor/test-sms")
+def monitor_test_sms(user=Depends(require_auth)):
+    if not database.get_settings().get("admin_numbers", "").strip():
+        raise HTTPException(400, "Keine Empfänger eingetragen (Einstellungen → Überwachung)")
+    return {"ok": True, "command_id": database.queue_engine_command("send_test_sms")}
+
+
 @app.get("/api/engine/commands/{cmd_id}")
 def engine_command(cmd_id: int, user=Depends(require_auth)):
     cmd = database.get_engine_command(cmd_id)
@@ -410,6 +419,7 @@ def _engine_summary():
         "audio_devices": state.get("audio_devices", {}).get("value") or [],
         "started_at": state.get("started_at", {}).get("value"),
         "version": state.get("version", {}).get("value"),
+        "alive_last": state.get("alive_last", {}).get("value"),
     }
 
 
@@ -625,6 +635,8 @@ def system_info(user=Depends(require_auth)):
         "disk_free": disk.free,
         "modem_port": os.environ.get("MODEM_PORT"),
         "connection_mode": os.environ.get("CONNECTION_MODE"),
+        "access_mode": ACCESS_MODE,
+        "lock_ssh": os.environ.get("LOCK_SSH") == "true",
         "audio_label": os.environ.get("AUDIO_LABEL"),
         "engine": _engine_summary(),
         "time": now_iso(),
@@ -647,7 +659,7 @@ def hotspot_status(user=Depends(require_auth)):
     active = code == 0 and "Callbox-Hotspot" in out
     code2, out2 = _nmcli("-t", "-f", "NAME", "connection", "show")
     configured = code2 == 0 and "Callbox-Hotspot" in out2
-    return {"active": active, "configured": configured,
+    return {"active": active, "configured": configured, "access_mode": ACCESS_MODE,
             "ssid": os.environ.get("HOTSPOT_SSID") or None,
             "ip": os.environ.get("HOTSPOT_IP", "192.168.4.1")}
 
@@ -662,6 +674,8 @@ def hotspot_start(user=Depends(require_auth)):
 
 @app.post("/api/hotspot/stop")
 def hotspot_stop(user=Depends(require_auth)):
+    if ACCESS_MODE == "hotspot":
+        raise HTTPException(409, "Der Hotspot ist der einzige Zugang zur Callbox und kann hier nicht abgeschaltet werden")
     code, out = _nmcli("connection", "down", "Callbox-Hotspot")
     if code != 0:
         raise HTTPException(500, f"Hotspot konnte nicht gestoppt werden: {out}")

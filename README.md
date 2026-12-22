@@ -60,10 +60,29 @@ Erreichbar unter `http://<Pi-IP>:3000` bzw. `http://<hostname>.local:3000`.
 | Rufnummern | Landesvorwahl – `0170…`, `+49170…` und `0049170…` gelten als dieselbe Nummer |
 | Wiedergabe | Ausgabegerät (Liste vom Gerät) · Mono/Stereo · Lautstärke 0–150 % · Wiederholungen · Pause · Maximaldauer |
 | Ruhezeiten | Zeitraum, in dem Anrufe protokolliert, aber nichts abgespielt wird |
+| Überwachung | Lebenszeichen-SMS (z. B. jeden Montag 08:00) · Empfänger · Neustart-Meldung · Test-SMS-Knopf |
 | Modem | Abfrageintervall |
 | System | Gerätename · Aufbewahrung des Protokolls |
 
 Beim Update von v2 werden die bisherigen Werte aus der `.env` übernommen.
+
+---
+
+## 🔐 Zugriff nur über den Hotspot (empfohlen)
+
+Im Setup-Assistenten wählbar (`ACCESS_MODE="hotspot"`):
+
+- Die Callbox spannt dauerhaft ein eigenes WPA2-WLAN auf (Passwort mind. 12 Zeichen oder zufällig erzeugt).
+- Die Web-Oberfläche ist **nur aus diesem WLAN** erreichbar: Firewall-Regel (`callbox-firewall.service`) **und** Sperre in nginx. Aus dem Schul-/LAN-Netz kommt nur „Kein Zugriff“.
+- Optional wird auch SSH auf den Hotspot beschränkt (`LOCK_SSH="true"`).
+- Der Hotspot lässt sich in der Oberfläche nicht abschalten.
+- Ein LAN-Kabel ist nur für Updates nötig; Anrufe und SMS laufen über das Mobilfunkmodem.
+
+Umstellen: `sudo bash /opt/callbox/scripts/reconfigure.sh`
+
+## 📟 Lebenszeichen per SMS
+
+Die Box schickt zum eingestellten Termin (Standard: montags 08:00) eine SMS mit Signal, Netz, SIM-Status und Anrufen der letzten 7 Tage an die Verantwortlichen. **Kommt die SMS nicht, ist die Box oder der Mobilfunkweg gestört.** Nach einem Neustart (z. B. Stromausfall) kommt zusätzlich eine Neustart-Meldung.
 
 ---
 

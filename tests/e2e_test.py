@@ -261,6 +261,39 @@ def main():
     cmd = wait_for(lambda: (lambda c: c if c["processed"] else None)(api("GET", f"/engine/commands/{res['command_id']}")[1]))
     check("Stopp ausgeführt", cmd and cmd["result"] == "stopped", cmd)
 
+    print("\nÜberwachung (SMS)")
+    check("Test-SMS ohne Empfänger abgewiesen", api("POST", "/monitor/test-sms")[0] == 400)
+    code, res = api("PUT", "/settings", {"values": {"admin_numbers": "0170 1111111, kaputt"}})
+    check("Ungültige Empfängernummer abgewiesen", code == 400 and "admin_numbers" in res["detail"]["fields"])
+    settings(admin_numbers="0170 1111111; 0171 222000")  # ...000 lässt der Simulator scheitern
+    sim_reset()
+    code, res = api("POST", "/monitor/test-sms")
+    cmd = wait_for(lambda: (lambda c: c if c["result"] and c["result"] != "running" else None)(
+        api("GET", f"/engine/commands/{res['command_id']}")[1]), timeout=40)
+    check("Test-SMS: Ergebnis pro Empfänger (1 von 2)", cmd and cmd["result"] == "sent 1/2", cmd)
+    sms = req("GET", SIM + "/sms", token=False)[1]["sms"]
+    check("SMS an normalisierte Nummern", [s["to"] for s in sms] == ["+491701111111", "+49171222000"], sms)
+    check("SMS-Inhalt: Gerät, Status, nur ASCII, max. 160 Zeichen",
+          sms and sms[0]["text"].startswith("Testbox TEST") and "Signal" in sms[0]["text"]
+          and sms[0]["text"].isascii() and len(sms[0]["text"]) <= 160, sms[:1])
+    last = api("GET", "/system")[1]["engine"]["alive_last"]
+    check("Letzte Meldung für die Oberfläche", last and last["kind"] == "test" and last["ok"] == 1 and last["total"] == 2, last)
+
+    sim_reset()
+    today = str(time.localtime().tm_wday)
+    settings(admin_numbers="0170 1111111", alive_enabled=True, alive_day=today, alive_time="00:00")
+    sms = wait_for(lambda: req("GET", SIM + "/sms", token=False)[1]["sms"], timeout=20)
+    check("Wöchentliches Lebenszeichen zum Termin gesendet",
+          sms and sms[0]["text"].startswith("Testbox OK") and "Naechste Meldung" in sms[0]["text"], sms)
+    time.sleep(5)
+    check("Lebenszeichen pro Termin nur einmal", len(req("GET", SIM + "/sms", token=False)[1]["sms"]) == 1)
+    other = str((int(today) + 1) % 7)
+    sim_reset()
+    settings(alive_day=other)
+    time.sleep(3)
+    check("Anderer Wochentag: keine Meldung", req("GET", SIM + "/sms", token=False)[1]["sms"] == [])
+    settings(alive_enabled=False, admin_numbers="")
+
     print("\nProtokoll & Übersicht")
     logs = api("GET", "/logs?status=rejected")[1]
     check("Filter nach Status", logs and all(x["status"] == "rejected" for x in logs))

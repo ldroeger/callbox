@@ -63,3 +63,105 @@ write_modem_device() {
     echo "    Die Call-Engine startet erst, wenn das Gerät vorhanden ist (Web-Oberfläche läuft trotzdem)." >&2
   fi
 }
+
+# ─── Zugriff nur über den Callbox-Hotspot ─────────────────────────────────────
+#
+# ACCESS_MODE="hotspot": Web-Oberfläche (und optional SSH) nur für Geräte im
+#   Callbox-WLAN. Der Hotspot läuft dauerhaft, Firewall-Regeln verwerfen
+#   Zugriffe über LAN/andere Schnittstellen, nginx lässt zusätzlich nur das
+#   Hotspot-Netz zu.
+# ACCESS_MODE="network": wie bisher aus dem ganzen Netz erreichbar.
+
+# Hotspot-Profil anlegen/aktualisieren (dauerhaft, höchste Priorität)
+create_hotspot() {
+  local ifname="$1" ssid="$2" pass="$3" ip="$4" channel="${5:-6}" mode="${6:-hotspot}"
+  local prio=100
+  [ "$mode" = "hotspot" ] || prio=-100
+  nmcli connection delete "Callbox-Hotspot" >/dev/null 2>&1 || true
+  nmcli connection add type wifi ifname "$ifname" con-name "Callbox-Hotspot" \
+    autoconnect yes ssid "$ssid" -- \
+    wifi.mode ap wifi.band bg wifi.channel "$channel" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$pass" \
+    wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+    ipv4.method shared ipv4.addresses "${ip}/24" ipv6.method disabled \
+    connection.autoconnect-priority "$prio" >/dev/null
+}
+
+# Firewall-Skript + systemd-Dienst schreiben und sofort anwenden
+apply_access_mode() {
+  local env_file="$1"
+  # shellcheck disable=SC1090
+  source "$env_file"
+  local mode="${ACCESS_MODE:-network}"
+
+  if [ "$mode" = "hotspot" ]; then
+    rm -f /etc/NetworkManager/dispatcher.d/99-callbox-hotspot
+    if command -v nmcli >/dev/null 2>&1; then
+      nmcli connection modify "Callbox-Hotspot" connection.autoconnect-priority 100 >/dev/null 2>&1 || true
+      nmcli connection up "Callbox-Hotspot" >/dev/null 2>&1 || \
+        echo "[!] Hotspot konnte nicht gestartet werden – nmcli connection up Callbox-Hotspot" >&2
+    fi
+  fi
+
+  cat > /usr/local/sbin/callbox-firewall <<'FW'
+#!/bin/bash
+# Callbox: Zugriff auf Web-Oberfläche/SSH nur über den Hotspot (siehe /opt/callbox/.env)
+ENV_FILE="${CALLBOX_ENV:-/opt/callbox/.env}"
+# shellcheck disable=SC1090
+[ -f "$ENV_FILE" ] && source "$ENV_FILE"
+MODE="${ACCESS_MODE:-network}"
+PORT="${WEB_PORT:-3000}"
+IF="${HOTSPOT_IF:-wlan0}"
+
+reset_chain() {  # $1=iptables|ip6tables $2=Kette $3=Eltern-Kette
+  "$1" -N "$2" 2>/dev/null || "$1" -F "$2"
+  "$1" -C "$3" -j "$2" 2>/dev/null || "$1" -I "$3" -j "$2"
+}
+
+for T in iptables ip6tables; do
+  command -v "$T" >/dev/null 2>&1 || continue
+  reset_chain "$T" CALLBOX-IN INPUT
+  if [ "$MODE" = "hotspot" ]; then
+    "$T" -A CALLBOX-IN -i lo -j RETURN
+    "$T" -A CALLBOX-IN -p tcp --dport "$PORT" ! -i "$IF" -j DROP
+    if [ "${LOCK_SSH:-false}" = "true" ]; then
+      "$T" -A CALLBOX-IN -p tcp --dport 22 -m conntrack --ctstate NEW ! -i "$IF" -j DROP
+    fi
+  fi
+  "$T" -A CALLBOX-IN -j RETURN
+done
+
+# Veröffentlichte Docker-Ports laufen nicht über INPUT, sondern über DOCKER-USER
+if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+  reset_chain iptables CALLBOX-WEB DOCKER-USER
+  if [ "$MODE" = "hotspot" ]; then
+    iptables -A CALLBOX-WEB -p tcp -m conntrack --ctorigdstport "$PORT" --ctstate NEW ! -i "$IF" -j DROP
+  fi
+  iptables -A CALLBOX-WEB -j RETURN
+fi
+logger "[Callbox] Firewall angewendet: Zugriff=${MODE}, Hotspot-Schnittstelle=${IF}, SSH gesperrt=${LOCK_SSH:-false}"
+FW
+  chmod 755 /usr/local/sbin/callbox-firewall
+
+  cat > /etc/systemd/system/callbox-firewall.service <<'UNIT'
+[Unit]
+Description=Callbox Firewall (Zugriff nur ueber Hotspot)
+After=docker.service network-online.target
+PartOf=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/callbox-firewall
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable callbox-firewall.service --quiet 2>/dev/null || true
+  if ! command -v iptables >/dev/null 2>&1; then
+    apt-get install -y -qq iptables >/dev/null 2>&1 || true
+  fi
+  /usr/local/sbin/callbox-firewall || echo "[!] Firewall-Regeln konnten nicht gesetzt werden" >&2
+}

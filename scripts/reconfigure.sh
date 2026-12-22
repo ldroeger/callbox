@@ -23,6 +23,7 @@ bash "${INSTALL_DIR}/scripts/setup_wizard.sh" || exit 1
 # shellcheck disable=SC1091
 source "${INSTALL_DIR}/scripts/lib.sh"
 write_modem_device "${INSTALL_DIR}/.env"
+apply_access_mode "${INSTALL_DIR}/.env"
 
 echo ""
 echo "Konfiguration angewendet. Starte Dienste neu..."

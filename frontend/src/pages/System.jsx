@@ -44,6 +44,8 @@ export default function System({ me }) {
               <dt>Letztes Lebenszeichen</dt><dd>{fmtRelative(s.engine.heartbeat)}</dd>
               <dt>Gestartet</dt><dd>{fmtDateTime(s.engine.started_at)}</dd>
               <dt>Modem-Port</dt><dd className="mono">{s.modem_port || "–"}</dd>
+              <dt>Zugriff</dt><dd>{s.access_mode === "hotspot"
+                ? `nur über Hotspot${s.lock_ssh ? " (inkl. SSH)" : ""}` : "aus dem Netzwerk"}</dd>
               <dt>Anschluss</dt><dd>{s.connection_mode === "gpio" ? "GPIO-UART" : s.connection_mode === "usb" ? "USB" : "–"}</dd>
               <dt>Audiogeräte</dt><dd>{s.engine.audio_devices.length ? s.engine.audio_devices.length : "–"}</dd>
             </dl>

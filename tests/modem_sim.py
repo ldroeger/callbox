@@ -6,7 +6,9 @@ SIM7600-Simulator für Tests ohne Hardware.
 - Steuerung per HTTP (Port 7001):
     POST /call?number=+491701234567   eingehenden Anruf simulieren
     GET  /log                         empfangene AT-Befehle (JSON)
-    POST /reset                       Log leeren
+    GET  /sms                         gesendete SMS (JSON)
+    POST /reset                       Log und SMS leeren
+- SMS an Nummern, die auf 000 enden, schlagen fehl (+CMS ERROR)
 - SIM verlangt anfangs die PIN 1234 (AT+CPIN? -> SIM PIN)
 """
 
@@ -16,7 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-state = {"pin_ok": False, "log": [], "conn": None}
+state = {"pin_ok": False, "log": [], "conn": None, "sms": [], "sms_to": None}
 lock = threading.Lock()
 
 
@@ -63,7 +65,20 @@ def at_server():
                 if not data:
                     break
                 buf += data
-                while b"\r" in buf:
+                if state["sms_to"] is not None:
+                    if b"\x1b" in buf:  # Eingabe abgebrochen
+                        state["sms_to"], buf = None, b""
+                        continue
+                    if b"\x1a" not in buf:
+                        continue
+                    text, buf = buf.split(b"\x1a", 1)
+                    number, state["sms_to"] = state["sms_to"], None
+                    ok = not number.endswith("000")
+                    with lock:
+                        state["sms"].append({"to": number, "text": text.decode(errors="replace"), "ok": ok})
+                    print(f"SMS an {number}: {text!r}", flush=True)
+                    conn.sendall(b"\r\n+CMGS: 7\r\n\r\nOK\r\n" if ok else b"\r\n+CMS ERROR: 500\r\n")
+                while b"\r" in buf and state["sms_to"] is None:
                     line, buf = buf.split(b"\r", 1)
                     cmd = line.decode(errors="ignore").strip()
                     if not cmd:
@@ -71,6 +86,10 @@ def at_server():
                     with lock:
                         state["log"].append(cmd)
                     print(f"<< {cmd}", flush=True)
+                    if cmd.upper().startswith("AT+CMGS="):
+                        state["sms_to"] = cmd.split('"')[1]
+                        conn.sendall(b"\r\n> ")
+                        break
                     conn.sendall(respond(cmd).encode())
         except OSError:
             pass
@@ -87,6 +106,9 @@ class Control(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/sms"):
+            with lock:
+                return self._json({"sms": list(state["sms"])})
         if self.path.startswith("/log"):
             with lock:
                 return self._json({"log": list(state["log"]), "connected": state["conn"] is not None})
@@ -101,6 +123,7 @@ class Control(BaseHTTPRequestHandler):
         if url.path == "/reset":
             with lock:
                 state["log"].clear()
+                state["sms"].clear()
             return self._json({"ok": True})
         self._json({"error": "not found"}, 404)
 

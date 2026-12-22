@@ -66,7 +66,8 @@ export default function Settings({ reloadPublic }) {
         {groups.map((g) => (
           <Card key={g.id} id={`group-${g.id}`} title={g.label} icon={g.icon}>
             {schema.filter((s) => s.group === g.id).map((spec) => {
-              const disabled = g.id === "quiet" && spec.key !== "quiet_enabled" && !draft.quiet_enabled;
+              const disabled = (g.id === "quiet" && spec.key !== "quiet_enabled" && !draft.quiet_enabled)
+                || (["alive_day", "alive_time"].includes(spec.key) && !draft.alive_enabled);
               return (
                 <div key={spec.key} className={`setting ${changed.includes(spec.key) ? "changed" : ""}`}
                   style={{ opacity: disabled ? 0.5 : 1 }}>
@@ -82,6 +83,7 @@ export default function Settings({ reloadPublic }) {
                 </div>
               );
             })}
+            {g.id === "monitor" && <MonitorPanel unsaved={changed.includes("admin_numbers")} />}
           </Card>
         ))}
 
@@ -107,7 +109,7 @@ function Control({ spec, value, onChange, devices, disabled, invalid }) {
       return <Toggle checked={value} onChange={onChange} disabled={disabled} label={spec.label} />;
 
     case "select":
-      if (spec.options.every((o) => o.label.length < 14)) {
+      if (spec.options.length <= 4 && spec.options.every((o) => o.label.length < 14)) {
         return <Segmented value={value} options={spec.options} onChange={onChange} />;
       }
       return (
@@ -150,7 +152,66 @@ function Control({ spec, value, onChange, devices, disabled, invalid }) {
       );
     }
 
+    case "phone_list":
+      return <textarea className={cls} rows={2} style={{ width: "100%", resize: "vertical" }}
+        placeholder="0170 1234567, +49 171 7654321" value={value ?? ""} disabled={disabled}
+        onChange={(e) => onChange(e.target.value)} />;
+
     default:
       return <input className={cls} value={value ?? ""} disabled={disabled} onChange={(e) => onChange(e.target.value)} />;
   }
+}
+
+const KIND = { alive: "Lebenszeichen", test: "Test-Meldung", restart: "Neustart-Meldung" };
+
+function MonitorPanel({ unsaved }) {
+  const { toast } = useUi();
+  const sys = useLoad(() => api.get("/system"), []);
+  const [busy, setBusy] = useState(false);
+  const last = sys.data?.engine?.alive_last;
+
+  const sendTest = async () => {
+    setBusy(true);
+    try {
+      const { command_id: id } = await api.post("/monitor/test-sms");
+      let result = null;
+      for (let i = 0; i < 90 && (!result || result === "running"); i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        result = (await api.get(`/engine/commands/${id}`)).result;
+      }
+      if (result && result.startsWith("sent")) {
+        const [ok, total] = result.slice(5).split("/").map(Number);
+        toast(`Test-SMS an ${ok} von ${total} Empfängern gesendet`, ok === total ? "ok" : "bad");
+      } else {
+        toast(result ? `Senden fehlgeschlagen (${result})` : "Callbox antwortet nicht – läuft die Engine?", "bad");
+      }
+      sys.reload();
+    } catch (e) {
+      toast(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="setting" style={{ alignItems: "center" }}>
+      <div>
+        <div className="label">Letzte Meldung</div>
+        <div className="help">
+          {last ? (
+            <>
+              {KIND[last.kind] || last.kind} am {new Date(last.at).toLocaleString("de-DE")} –{" "}
+              <span style={{ color: last.ok === last.total && last.total ? "var(--ok)" : "var(--bad)" }}>
+                {last.ok} von {last.total} zugestellt
+              </span>
+            </>
+          ) : "Noch keine Meldung gesendet."}
+        </div>
+      </div>
+      <div className="control">
+        <Button icon="send" loading={busy} disabled={unsaved} onClick={sendTest}
+          title={unsaved ? "Erst Empfänger speichern" : undefined}>Test-SMS jetzt senden</Button>
+      </div>
+    </div>
+  );
 }

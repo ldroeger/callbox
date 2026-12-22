@@ -57,6 +57,11 @@ fi
 
 ensure_docker || fail "Docker Compose v2 nicht verfügbar"
 write_modem_device "$INSTALL_DIR/.env"
+apply_access_mode "${INSTALL_DIR}/.env"
+if ! grep -q "^ACCESS_MODE=" "${INSTALL_DIR}/.env"; then
+  warn "Web-Oberfläche ist aus dem ganzen Netzwerk erreichbar."
+  warn "Für Zugriff nur über den Callbox-Hotspot: sudo bash ${INSTALL_DIR}/scripts/reconfigure.sh"
+fi
 
 info "Baue Container (kann einige Minuten dauern)..."
 if ! docker compose build --pull; then

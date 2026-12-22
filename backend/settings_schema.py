@@ -14,6 +14,7 @@ GROUPS = [
     {"id": "numbers",  "label": "Rufnummern",      "icon": "hash"},
     {"id": "playback", "label": "Wiedergabe",      "icon": "speaker"},
     {"id": "quiet",    "label": "Ruhezeiten",      "icon": "moon"},
+    {"id": "monitor",  "label": "Überwachung",     "icon": "shield"},
     {"id": "modem",    "label": "Modem",           "icon": "antenna"},
     {"id": "system",   "label": "System",          "icon": "gear"},
 ]
@@ -122,6 +123,38 @@ SCHEMA = [
         "label": "Ende",
     },
 
+    # ─── Überwachung ─────────────────────────────────────────────────────────
+    {
+        "key": "alive_enabled", "group": "monitor", "type": "bool", "default": False,
+        "label": "Lebenszeichen per SMS",
+        "help": "Die Callbox schickt regelmäßig eine SMS mit ihrem Zustand. Bleibt sie aus, "
+                "ist die Box oder der Mobilfunkweg gestört – dann muss jemand nachsehen.",
+    },
+    {
+        "key": "alive_day", "group": "monitor", "type": "select", "default": "0",
+        "label": "Wann",
+        "options": [
+            {"value": "0", "label": "Montags"}, {"value": "1", "label": "Dienstags"},
+            {"value": "2", "label": "Mittwochs"}, {"value": "3", "label": "Donnerstags"},
+            {"value": "4", "label": "Freitags"}, {"value": "5", "label": "Samstags"},
+            {"value": "6", "label": "Sonntags"}, {"value": "daily", "label": "Täglich"},
+        ],
+    },
+    {
+        "key": "alive_time", "group": "monitor", "type": "time", "default": "08:00",
+        "label": "Uhrzeit",
+    },
+    {
+        "key": "admin_numbers", "group": "monitor", "type": "phone_list", "default": "",
+        "label": "Empfänger",
+        "help": "Rufnummern der Verantwortlichen, getrennt durch Komma (höchstens 10).",
+    },
+    {
+        "key": "notify_restart", "group": "monitor", "type": "bool", "default": True,
+        "label": "Neustart melden",
+        "help": "SMS an die Empfänger, sobald die Callbox nach einem Neustart (z. B. Stromausfall) wieder bereit ist.",
+    },
+
     # ─── Modem ───────────────────────────────────────────────────────────────
     {
         "key": "status_interval_sec", "group": "modem", "type": "number", "default": 15,
@@ -200,6 +233,17 @@ def validate(key: str, value):
         if not isinstance(value, str) or not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", value):
             raise ValueError(f"{label}: Uhrzeit im Format HH:MM erwartet")
         return value
+
+    if t == "phone_list":
+        if not isinstance(value, str):
+            raise ValueError(f"{label}: Text erwartet")
+        numbers = [n.strip() for n in re.split(r"[,;\n]+", value) if n.strip()]
+        if len(numbers) > 10:
+            raise ValueError(f"{label}: höchstens 10 Nummern")
+        for n in numbers:
+            if not re.match(r"^\+?[\d\s/()\-]{3,25}$", n):
+                raise ValueError(f"{label}: ungültige Nummer „{n}“")
+        return ", ".join(numbers)
 
     if t in ("text", "audio_device"):
         if not isinstance(value, str):
