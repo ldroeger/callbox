@@ -9,6 +9,7 @@ import Matrix from "./pages/Matrix.jsx";
 import Logs from "./pages/Logs.jsx";
 import Settings from "./pages/Settings.jsx";
 import System from "./pages/System.jsx";
+import Audit from "./pages/Audit.jsx";
 
 const PAGES = [
   { id: "dashboard", label: "Übersicht", icon: "dashboard", sub: "Status und letzte Anrufe", C: Dashboard },
@@ -17,6 +18,7 @@ const PAGES = [
   { id: "matrix", label: "Zuordnung", icon: "grid", sub: "Welcher Nutzer was auslöst", C: Matrix },
   { id: "logs", label: "Protokoll", icon: "list", sub: "Alle Anrufe", C: Logs },
   { id: "settings", label: "Einstellungen", icon: "gear", sub: "Verhalten, Wiedergabe, Ruhezeiten", C: Settings },
+  { id: "audit", label: "Audit & Doku", icon: "shield", sub: "Änderungsprotokoll und Anlagendokumentation", C: Audit },
   { id: "system", label: "System", icon: "server", sub: "Gerät, Zugang, Netzwerk", C: System },
 ];
 

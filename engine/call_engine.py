@@ -52,7 +52,7 @@ def wait_for_db():
                 conn = db_conn()
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(call_log)")}
                 has_settings = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('settings','audit_log')").fetchone()[0] == 2
                 conn.close()
                 if has_settings and "user_id" in cols:
                     log("DB", "Datenbank bereit")
@@ -79,6 +79,15 @@ def set_state(key, value):
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
         (key, json.dumps(value), datetime.now().isoformat(timespec="seconds")),
     )
+
+
+def audit_event(action, detail=None):
+    """Ereignis der Engine ins Audit-Protokoll (Quelle 'engine')."""
+    try:
+        db_exec("INSERT INTO audit_log (time, actor, action, detail, ip, source) VALUES (?,?,?,?,?,?)",
+                (datetime.now().isoformat(timespec="seconds"), "System", action, detail, None, "engine"))
+    except Exception as e:
+        log("AUDIT", f"Schreiben fehlgeschlagen: {e}")
 
 
 # ─── Einstellungen (live aus der DB, kurz zwischengespeichert) ────────────────
@@ -644,6 +653,9 @@ def send_status_sms(kind, cmd_id=None):
             "slot": _alive_slot(s, datetime.now()) if kind == "alive" else None,
             "results": results, "ok": ok, "total": len(results), "text": text,
         })
+        label = {"alive": "Lebenszeichen-SMS", "test": "Test-SMS", "restart": "Neustart-SMS"}[kind]
+        audit_event(f"{label} gesendet", f"{ok} von {len(numbers)} zugestellt: " + ", ".join(
+            f"{r['number']} {'OK' if r['ok'] else 'FEHLER'}" for r in results))
         if cmd_id is not None:
             result = "no_numbers" if not numbers else f"sent {ok}/{len(numbers)}"
             db_exec("UPDATE engine_commands SET result=? WHERE id=?", (result, cmd_id))
@@ -705,6 +717,7 @@ def restart_notice():
             pass
         time.sleep(10)
     log("SMS", "Neustart-Meldung nicht gesendet: SIM/Netz nicht bereit")
+    audit_event("Neustart-SMS nicht gesendet", "SIM/Netz 10 Minuten nach dem Start nicht bereit")
 
 
 # ─── Aufträge aus der Web-Oberfläche ──────────────────────────────────────────
@@ -721,6 +734,7 @@ def handle_pin():
     result = "ok" if "OK" in resp else "error" if "ERROR" in resp else "unknown"
     db_exec("UPDATE pin_request SET processed=1, result=?, pin=NULL WHERE id=1", (result,))
     log("PIN", f"Ergebnis: {result}")
+    audit_event("SIM-PIN an Modem übergeben", {"ok": "akzeptiert", "error": "abgelehnt"}.get(result, result))
 
 
 def handle_commands():
@@ -827,6 +841,7 @@ def listen():
                 handle_line(line, "direkt")
         except serial.SerialException as e:
             log("MODEM", f"Serieller Fehler: {e} – verbinde neu")
+            audit_event("Modem-Verbindung verloren", str(e)[:200])
             update_modem_status(connected=0)
             modem_connect()
         except Exception as e:
@@ -840,6 +855,7 @@ if __name__ == "__main__":
     wait_for_db()
     set_state("version", VERSION)
     set_state("started_at", datetime.now().isoformat(timespec="seconds"))
+    audit_event("Call-Engine gestartet", f"Version {VERSION}, Modem {MODEM_PORT}")
     set_state("now_playing", None)
     threading.Thread(target=housekeeping_loop, daemon=True).start()
     threading.Thread(target=status_loop, daemon=True).start()

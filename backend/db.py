@@ -16,6 +16,10 @@ def get_conn():
     return conn
 
 
+def now_local():
+    return datetime.now().isoformat(timespec="seconds")
+
+
 def _columns(conn, table):
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
@@ -102,6 +106,17 @@ def init_db():
             key TEXT PRIMARY KEY,
             value TEXT,
             updated_at TEXT
+        );
+
+        -- Audit: wer hat wann was getan (wird nicht über die Oberfläche gelöscht)
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            time TEXT NOT NULL,
+            actor TEXT,
+            action TEXT NOT NULL,
+            detail TEXT,
+            ip TEXT,
+            source TEXT DEFAULT 'web'
         );
 
         -- Aufträge Web -> Call-Engine (Testwiedergabe, Stopp, ...)

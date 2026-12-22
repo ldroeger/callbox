@@ -10,10 +10,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
+import audit
+import report
 import db as database
 import settings_schema
 from auth import create_token, hash_password, require_auth, uses_default_password, verify_login
@@ -29,6 +31,27 @@ app = FastAPI(title="Callbox API", version=VERSION)
 
 os.makedirs(AUDIO_PATH, exist_ok=True)
 database.init_db()
+
+
+@app.middleware("http")
+async def audit_middleware(request: Request, call_next):
+    """Jede ändernde Anfrage ins Audit-Protokoll schreiben."""
+    data, token = audit.begin()
+    try:
+        response = await call_next(request)
+    finally:
+        audit.end(token)
+    path = request.url.path.rstrip("/")
+    action = audit.describe(request.method, path) if request.method != "GET" else None
+    is_login = path == "/api/auth/login"
+    if action and (response.status_code < 400 or (is_login and response.status_code == 401)):
+        if is_login and response.status_code == 401:
+            action = "Anmeldung fehlgeschlagen"
+            data.pop("detail", None)
+        ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() \
+            or (request.client.host if request.client else None)
+        audit.write(data.get("actor"), action, data.get("detail"), ip)
+    return response
 
 
 def now_iso():
@@ -82,7 +105,9 @@ class LoginRequest(BaseModel):
 
 @app.post("/api/auth/login")
 def login(req: LoginRequest):
+    audit.note(actor=req.username.strip()[:64])
     if not verify_login(req.username, req.password):
+        audit.note(detail="fehlgeschlagen – falsches Passwort")
         raise HTTPException(401, "Benutzername oder Passwort falsch")
     return {"token": create_token(req.username), "username": req.username}
 
@@ -108,6 +133,7 @@ def change_password(data: PasswordChange, user=Depends(require_auth)):
     if not re.match(r"^[\w.\-@]{3,32}$", username):
         raise HTTPException(400, "Benutzername: 3–32 Zeichen, Buchstaben, Ziffern, . - _ @")
     database.set_admin(username, hash_password(data.new_password))
+    audit.note(detail="Passwort geändert" + (f", Benutzername {user} → {username}" if username != user else ""))
     return {"ok": True, "token": create_token(username), "username": username}
 
 
@@ -171,6 +197,7 @@ def create_user(data: UserIn, user=Depends(require_auth)):
             (name, phone, normalized, note, 0 if data.active is False else 1),
         )
         conn.commit()
+        audit.note(detail=f"{name} ({normalized})")
         return {"ok": True, "id": cur.lastrowid}
     except sqlite3.IntegrityError:
         raise HTTPException(400, "Diese Nummer ist bereits eingetragen")
@@ -186,6 +213,8 @@ def update_user(user_id: int, data: UserIn, user=Depends(require_auth)):
         if not conn.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
             raise HTTPException(404, "Nutzer nicht gefunden")
         _ensure_unique(conn, normalized, user_id)
+        old = conn.execute("SELECT name, phone_normalized, active FROM users WHERE id=?", (user_id,)).fetchone()
+        audit.note(detail=f"{old['name']} ({old['phone_normalized']}) → {name} ({normalized})")
         conn.execute(
             "UPDATE users SET name=?, phone=?, phone_normalized=?, note=?, "
             "active=COALESCE(?, active) WHERE id=?",
@@ -203,6 +232,9 @@ def update_user(user_id: int, data: UserIn, user=Depends(require_auth)):
 @app.delete("/api/users/{user_id}")
 def delete_user(user_id: int, user=Depends(require_auth)):
     conn = database.get_conn()
+    old = conn.execute("SELECT name, phone_normalized FROM users WHERE id=?", (user_id,)).fetchone()
+    if old:
+        audit.note(detail=f"{old['name']} ({old['phone_normalized']})")
     conn.execute("DELETE FROM matrix WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM users WHERE id=?", (user_id,))
     conn.commit()
@@ -215,10 +247,11 @@ def toggle_user(user_id: int, user=Depends(require_auth)):
     conn = database.get_conn()
     conn.execute("UPDATE users SET active = 1 - active WHERE id=?", (user_id,))
     conn.commit()
-    row = conn.execute("SELECT active FROM users WHERE id=?", (user_id,)).fetchone()
+    row = conn.execute("SELECT active, name FROM users WHERE id=?", (user_id,)).fetchone()
     conn.close()
     if not row:
         raise HTTPException(404, "Nutzer nicht gefunden")
+    audit.note(detail=f"{row['name']}: {'aktiv' if row['active'] else 'inaktiv'}")
     return {"active": row["active"]}
 
 
@@ -233,7 +266,11 @@ def set_user_audio(user_id: int, data: UserAudio, user=Depends(require_auth)):
     for aid in dict.fromkeys(data.audio_ids):
         conn.execute("INSERT OR IGNORE INTO matrix (user_id, audio_id) VALUES (?,?)", (user_id, aid))
     conn.commit()
+    names = [r["title"] for r in conn.execute(
+        "SELECT a.title FROM matrix m JOIN audio a ON a.id=m.audio_id WHERE m.user_id=?", (user_id,))]
+    u = conn.execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
     conn.close()
+    audit.note(detail=f"{u['name'] if u else user_id}: {', '.join(names) or 'keine'}")
     return {"ok": True}
 
 
@@ -275,6 +312,7 @@ async def upload_audio(title: str = Form(...), file: UploadFile = File(...), use
     cur = conn.execute("INSERT INTO audio (filename, title) VALUES (?,?)", (safe_name, title))
     conn.commit()
     conn.close()
+    audit.note(detail=f"{title} ({safe_name})")
     return {"ok": True, "id": cur.lastrowid}
 
 
@@ -287,6 +325,8 @@ def rename_audio(audio_id: int, data: AudioRename, user=Depends(require_auth)):
     if not data.title.strip():
         raise HTTPException(400, "Bezeichnung fehlt")
     conn = database.get_conn()
+    old = conn.execute("SELECT title FROM audio WHERE id=?", (audio_id,)).fetchone()
+    audit.note(detail=f"{old['title'] if old else audio_id} → {data.title.strip()}")
     conn.execute("UPDATE audio SET title=? WHERE id=?", (data.title.strip(), audio_id))
     conn.commit()
     conn.close()
@@ -296,8 +336,9 @@ def rename_audio(audio_id: int, data: AudioRename, user=Depends(require_auth)):
 @app.delete("/api/audio/{audio_id}")
 def delete_audio(audio_id: int, user=Depends(require_auth)):
     conn = database.get_conn()
-    row = conn.execute("SELECT filename FROM audio WHERE id=?", (audio_id,)).fetchone()
+    row = conn.execute("SELECT filename, title FROM audio WHERE id=?", (audio_id,)).fetchone()
     if row:
+        audit.note(detail=f"{row['title']} ({row['filename']})")
         path = os.path.join(AUDIO_PATH, row["filename"])
         if os.path.exists(path):
             os.remove(path)
@@ -330,6 +371,7 @@ def audio_file(audio_id: int, user=Depends(require_auth)):
 def audio_play(audio_id: int, user=Depends(require_auth)):
     """Testwiedergabe über den Lautsprecher der Callbox."""
     row = _audio_row(audio_id)
+    audit.note(detail=row["title"])
     cmd_id = database.queue_engine_command("play", {"filename": row["filename"], "title": row["title"]})
     return {"ok": True, "command_id": cmd_id}
 
@@ -352,6 +394,7 @@ async def upload_announcement(file: UploadFile = File(...), user=Depends(require
     if old:
         os.remove(old)
     os.replace(tmp, os.path.join(AUDIO_PATH, f"announcement{ext}"))
+    audit.note(detail=file.filename)
     return {"ok": True}
 
 
@@ -449,7 +492,10 @@ def toggle_matrix(data: ToggleRequest, user=Depends(require_auth)):
         conn.execute("INSERT OR IGNORE INTO matrix (user_id, audio_id) VALUES (?,?)",
                      (data.user_id, data.audio_id))
     conn.commit()
+    names = conn.execute("SELECT (SELECT name FROM users WHERE id=?) AS u, (SELECT title FROM audio WHERE id=?) AS a",
+                         (data.user_id, data.audio_id)).fetchone()
     conn.close()
+    audit.note(detail=f"{names['u']} – {names['a']}: {'entfernt' if exists else 'zugeordnet'}")
     return {"active": not exists}
 
 
@@ -600,8 +646,19 @@ def put_settings(data: SettingsUpdate, user=Depends(require_auth)):
             errors[key] = str(e)
     if errors:
         raise HTTPException(400, {"message": "Bitte Eingaben prüfen", "fields": errors})
+    before = database.get_settings()
     database.save_settings(cleaned)
+    labels = {s["key"]: s["label"] for s in settings_schema.SCHEMA}
+    changes = [f"{labels.get(k, k)}: {_fmt(before.get(k))} → {_fmt(v)}"
+               for k, v in cleaned.items() if before.get(k) != v]
+    audit.note(detail="; ".join(changes) or "keine Änderung")
     return {"ok": True, "values": database.get_settings()}
+
+
+def _fmt(v):
+    if isinstance(v, bool):
+        return "an" if v else "aus"
+    return "–" if v in (None, "") else str(v)
 
 
 # ─── System ──────────────────────────────────────────────────────────────────
@@ -680,3 +737,34 @@ def hotspot_stop(user=Depends(require_auth)):
     if code != 0:
         raise HTTPException(500, f"Hotspot konnte nicht gestoppt werden: {out}")
     return {"ok": True, "active": False}
+
+
+# ─── Audit & Dokumentation ───────────────────────────────────────────────────
+
+@app.get("/api/audit")
+def get_audit(limit: int = 500, q: Optional[str] = None, days: Optional[int] = None,
+              user=Depends(require_auth)):
+    return audit.query(min(max(limit, 1), 5000), q, days)
+
+
+@app.get("/api/audit/export")
+def export_audit(q: Optional[str] = None, days: Optional[int] = None, user=Depends(require_auth)):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Zeitpunkt", "Benutzer", "Aktion", "Details", "Adresse", "Quelle"])
+    for r in audit.query(1000000, q, days):
+        w.writerow([r["time"], r["actor"] or "", r["action"], r["detail"] or "", r["ip"] or "", r["source"]])
+    audit.write(user, "Audit-Protokoll exportiert", None, None)
+    name = f"callbox-audit-{datetime.now():%Y%m%d}.csv"
+    return StreamingResponse(iter(["\ufeff" + buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/report", response_class=HTMLResponse)
+def get_report(days: int = 90, user=Depends(require_auth)):
+    days = min(max(days, 1), 3650)
+    system = system_info(user)
+    system["announcement"] = _find_announcement_path() is not None
+    html = report.build(user, system, system["engine"], days)
+    audit.write(user, "Dokumentation erzeugt", f"Zeitraum {days} Tage", None)
+    return HTMLResponse(html)

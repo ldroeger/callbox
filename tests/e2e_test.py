@@ -294,6 +294,36 @@ def main():
     check("Anderer Wochentag: keine Meldung", req("GET", SIM + "/sms", token=False)[1]["sms"] == [])
     settings(alive_enabled=False, admin_numbers="")
 
+    print("\nAudit & Dokumentation")
+    audit_rows = api("GET", "/audit?limit=1000")[1]
+    actions = [r["action"] for r in audit_rows]
+    for expected in ("Anmeldung", "Anmeldung fehlgeschlagen", "Nutzer angelegt", "Audio hochgeladen",
+                     "Audio-Zuordnung geändert", "Einstellungen geändert", "SIM-PIN eingegeben",
+                     "Test-SMS gesendet", "Lebenszeichen-SMS gesendet", "Call-Engine gestartet"):
+        check(f"Audit enthält „{expected}“", expected in actions, sorted(set(actions)))
+    s_entry = next((r for r in audit_rows if r["action"] == "Einstellungen geändert"
+                    and "Verhalten bei bekannten" in (r["detail"] or "")), None)
+    check("Audit: Einstellungsänderung mit alt → neu und Benutzer",
+          s_entry and "→" in s_entry["detail"] and s_entry["actor"] == "admin", s_entry)
+    fail = next(r for r in audit_rows if r["action"] == "Anmeldung fehlgeschlagen")
+    check("Audit: fehlgeschlagene Anmeldung mit Benutzername, ohne Passwort",
+          fail["actor"] == "admin" and not fail["detail"], fail)
+    check("Audit: SMS-Ergebnis je Empfänger",
+          any("+49171222000 FEHLER" in (r["detail"] or "") for r in audit_rows))
+    check("Audit-Suche", all("SMS" in (r["action"] + (r["detail"] or "")) for r in api("GET", "/audit?q=SMS")[1]))
+    check("Audit nicht löschbar", api("DELETE", "/audit")[0] in (404, 405))
+    code, content, hdr = req("GET", API + "/audit/export", raw=True)
+    check("Audit-CSV-Export", code == 200 and "Zeitpunkt;Benutzer;Aktion" in content.decode("utf-8-sig"))
+    code, content, hdr = req("GET", API + "/report?days=30", raw=True)
+    html = content.decode("utf-8")
+    check("Dokumentation erzeugt (HTML)", code == 200 and "Anlagendokumentation" in html, code)
+    for part in ("Testbox", "Berechtigte Rufnummern", "Max Muster", "+491701234567", "Gong",
+                 "Lebenszeichen-SMS", "Audit-Protokoll", "Prüfvermerk", "Unterschrift"):
+        check(f"Dokumentation enthält „{part}“", part in html)
+    check("Dokumentation ohne Passwörter/Token", "admin123" not in html and "SECRET" not in html)
+    check("Dokument-Erzeugung im Audit",
+          api("GET", "/audit?limit=5")[1][0]["action"] == "Dokumentation erzeugt")
+
     print("\nProtokoll & Übersicht")
     logs = api("GET", "/logs?status=rejected")[1]
     check("Filter nach Status", logs and all(x["status"] == "rejected" for x in logs))

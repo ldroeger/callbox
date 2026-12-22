@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
+import audit
 import db as database
 
 ALGORITHM = "HS256"
@@ -98,4 +99,5 @@ def require_auth(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
     # Nach einer Umbenennung des Admins sind alte Tokens ungültig.
     if payload.get("sub") != current_username():
         raise HTTPException(status_code=401, detail="Sitzung abgelaufen – bitte neu anmelden")
+    audit.note(actor=payload["sub"])
     return payload["sub"]
