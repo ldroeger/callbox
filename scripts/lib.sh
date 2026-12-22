@@ -77,6 +77,9 @@ create_hotspot() {
   local ifname="$1" ssid="$2" pass="$3" ip="$4" channel="${5:-6}" mode="${6:-hotspot}"
   local prio=100
   [ "$mode" = "hotspot" ] || prio=-100
+  # WLAN-Funk ist bei frischen Raspberry-Pi-OS-Installationen ohne WLAN-Konfiguration oft aus
+  rfkill unblock wifi >/dev/null 2>&1 || true
+  nmcli radio wifi on >/dev/null 2>&1 || true
   nmcli connection delete "Callbox-Hotspot" >/dev/null 2>&1 || true
   nmcli connection add type wifi ifname "$ifname" con-name "Callbox-Hotspot" \
     autoconnect yes ssid "$ssid" -- \
@@ -97,6 +100,7 @@ apply_access_mode() {
   if [ "$mode" = "hotspot" ]; then
     rm -f /etc/NetworkManager/dispatcher.d/99-callbox-hotspot
     if command -v nmcli >/dev/null 2>&1; then
+      nmcli radio wifi on >/dev/null 2>&1 || true
       nmcli connection modify "Callbox-Hotspot" connection.autoconnect-priority 100 >/dev/null 2>&1 || true
       nmcli connection up "Callbox-Hotspot" >/dev/null 2>&1 || \
         echo "[!] Hotspot konnte nicht gestartet werden – nmcli connection up Callbox-Hotspot" >&2
