@@ -1,34 +1,26 @@
 # 📞 Callbox
 
-> GSM/LTE Anruf-Steuerungssystem für den Raspberry Pi mit Web-Oberfläche
+> GSM/LTE-Anrufsteuerung für den Raspberry Pi – mit Web-Oberfläche für alle Einstellungen
 
-Callbox erkennt eingehende Anrufe auf einer SIM-Karte, prüft die Rufnummer gegen eine Whitelist und spielt automatisch eine zugewiesene Audio-Datei ab. Unbekannte Nummern werden sofort abgelehnt. Alles wird über ein modernes Web-Interface verwaltet.
+Callbox erkennt eingehende Anrufe auf einer SIM-Karte, prüft die Rufnummer gegen eine Nutzerliste und spielt die zugeordneten Audiodateien über den Lautsprecher ab. Unbekannte Nummern werden abgelehnt. Alles – Nutzer, Audio, Zuordnung, Verhalten, Lautstärke, Ruhezeiten, Zugangsdaten – wird im Browser verwaltet und wirkt **sofort, ohne Neustart**.
 
 ---
 
 ## 🚀 Installation
-
-**Empfohlen** – Datei herunterladen und dann ausführen (zuverlässiger über SSH):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ldroeger/callbox/main/install.sh -o /tmp/callbox_install.sh
 sudo bash /tmp/callbox_install.sh
 ```
 
-**Alternative** – direkter One-Liner (funktioniert meist, kann aber über manche SSH-Clients/Terminals beim interaktiven Setup-Assistenten hängen bleiben):
+Der Installer
+1. installiert Docker **inkl. Compose v2** (offizielles Paket – das Debian-Paket `docker-compose` reicht nicht),
+2. klont das Repository nach `/opt/callbox`,
+3. startet den Setup-Assistenten (Modem-Anschluss, Audio-Gerät, Zugang, Hotspot),
+4. baut die Container – **bricht mit klarer Meldung ab, wenn der Build fehlschlägt**,
+5. prüft, ob die Web-Oberfläche antwortet, und richtet den Autostart ein.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/ldroeger/callbox/main/install.sh | sudo bash
-```
-
-> **Falls der One-Liner leer hängen bleibt** (keine Ausgabe, auch nach mehreren Sekunden): Mit `Strg+C` abbrechen und die empfohlene zweistufige Methode oben verwenden. Das trennt den Download vom Ausführen und vermeidet ein seltenes Pipe-/TTY-Timing-Problem, das bei manchen SSH-Verbindungen auftreten kann.
-
-Der Installer:
-1. Installiert Docker und alle Abhängigkeiten
-2. Klont dieses Repository nach `/opt/callbox`
-3. **Startet den Setup-Assistenten** (interaktiv, ~2 Minuten)
-4. Baut alle Docker-Container
-5. Richtet den Autostart ein
+Einen anderen Branch testen: `sudo CALLBOX_BRANCH=<branch> bash /tmp/callbox_install.sh`
 
 ---
 
@@ -36,231 +28,155 @@ Der Installer:
 
 | Komponente | Empfehlung |
 |---|---|
-| Computer | Raspberry Pi 4 (4 GB RAM) |
+| Computer | Raspberry Pi 4 (2–4 GB RAM) |
 | Modem | Waveshare SIM7600E-H LTE HAT |
-| Audio | USB-Soundkarte **oder** Raspberry Pi DAC Pro HAT |
-| Lautsprecher | Aktiv-Lautsprecher (3,5 mm Klinke) |
+| Audio | USB-Soundkarte **oder** DAC-HAT |
+| Lautsprecher | Aktivlautsprecher (3,5 mm) |
 | Speicher | 32 GB microSD (Industrial) oder USB-SSD |
 
-**SIM-Karte:** Muss **Sprachdienst** (Voice) unterstützen – reine Datentarife funktionieren nicht.
+**SIM-Karte:** muss Sprachtelefonie (Voice) und Rufnummernanzeige (CLIP) unterstützen.
 
 ---
 
-## 🌐 Web-Interface
+## 🌐 Web-Oberfläche
 
-Nach der Installation erreichbar unter `http://<Pi-IP>:3000`
+Erreichbar unter `http://<Pi-IP>:3000` bzw. `http://<hostname>.local:3000`.
 
-| Seite | Funktion |
+| Seite | Inhalt |
 |---|---|
-| **Dashboard** | Systemstatus, Modem-Status, Signalstärke, GNSS-Position, letzter Anruf |
-| **Nutzer** | Telefonnummern anlegen, sperren, löschen |
-| **Audio** | MP3/WAV-Dateien hochladen und verwalten |
-| **Matrix** | Zuordnung Nutzer ↔ Audio (per Klick) |
-| **Protokoll** | Alle Anrufe mit Zeitstempel und Status |
+| **Übersicht** | Anrufe heute, 14-Tage-Diagramm, letzte Anrufe, Modem (Signal, Netz, SIM, PIN-Eingabe), Hotspot, Einrichtungs-Checkliste |
+| **Nutzer** | Anlegen, bearbeiten, aktiv/inaktiv, Notiz, Audio direkt zuordnen, Anrufzähler |
+| **Audio** | Telefonansage und Audiodateien hochladen, **im Browser anhören**, **auf der Callbox testen**, umbenennen |
+| **Zuordnung** | Matrix Nutzer × Audio per Klick |
+| **Protokoll** | Filter nach Ergebnis/Zeitraum, Suche, **CSV-Export** |
+| **Einstellungen** | Alle Verhaltensoptionen (siehe unten) – sofort aktiv |
+| **System** | Gerät, Laufzeit, Temperatur, Speicher, Engine-Status, **Benutzername/Passwort ändern** |
 
-### Matrix-Ansicht
+### Einstellungen (in der Web-Oberfläche)
 
-```
-              Begrüßung   Tor öffnen   Alarm
-Max Mustermann     ●           ○          ○
-Lieferant          ○           ●          ○
-Sicherheit         ○           ○          ●
-```
+| Bereich | Optionen |
+|---|---|
+| Anrufe | Unbekannte ablehnen · Annehmen + Ansage **oder** direkt auflegen (kostenlos für Anrufer) · Verzögerung · Haltezeit · Sperrzeit pro Anrufer |
+| Rufnummern | Landesvorwahl – `0170…`, `+49170…` und `0049170…` gelten als dieselbe Nummer |
+| Wiedergabe | Ausgabegerät (Liste vom Gerät) · Mono/Stereo · Lautstärke 0–150 % · Wiederholungen · Pause · Maximaldauer |
+| Ruhezeiten | Zeitraum, in dem Anrufe protokolliert, aber nichts abgespielt wird |
+| Modem | Abfrageintervall |
+| System | Gerätename · Aufbewahrung des Protokolls |
 
-● = aktiv zugewiesen  •  Klick zum Umschalten
-
----
-
-## 📡 Modem-Status & GNSS
-
-Das Dashboard zeigt live Daten direkt vom SIM7600-Modem, alle 15 Sekunden aktualisiert:
-
-- **Signalstärke** als Balkenanzeige (0–31, in % umgerechnet) mit Qualitätsstufe
-- **Netzstatus** (registriert im Heimnetz, Roaming, Suche, etc.) und Netzbetreibername
-- **SIM-Status** inklusive automatischer Erkennung, ob eine PIN-Eingabe nötig ist
-- **GNSS-Position** (Breite/Länge, Höhe, Anzahl Satelliten, UTC-Zeit), sofern GPS-Fix vorhanden
-
-### PIN-Eingabe im Webinterface
-
-Falls die SIM-Karte beim Start eine PIN erwartet, erscheint im Dashboard automatisch ein Eingabefeld. Die PIN wird sicher an die Call-Engine übergeben, die sie direkt ans Modem sendet – kein Minicom/SSH mehr nötig.
-
-> **Für den Dauerbetrieb empfehlenswert:** Die SIM-PIN dauerhaft deaktivieren (im Modem selbst, siehe Fehlerbehebung), damit das System nach jedem Neustart automatisch ins Netz kommt, ohne dass jemand die PIN eingeben muss.
-
-### Systemzeit per GNSS
-
-Da das SIM7600 GNSS (GPS/GLONASS/BeiDou) unterstützt, kann die Pi-Systemzeit beim Start einmalig aus einem GNSS-Fix gesetzt werden – nützlich, wenn der Pi keinen Internetzugang für NTP hat oder ohne RTC-Modul betrieben wird. Steuerbar über `SYNC_SYSTEM_TIME_FROM_GNSS=true/false` in der `.env`.
+Beim Update von v2 werden die bisherigen Werte aus der `.env` übernommen.
 
 ---
 
-## ⚙️ Anruf-Logik
+## ⚙️ Anruf-Ablauf
 
 ```
-Anruf eingehend
-      │
-      ▼
-Rufnummer erkannt (+CLIP)
-      │
-      ▼
-Nummer in Whitelist?
-   ┌──┴──┐
-  JA    NEIN
-   │      │
-   │      └──► Sofort ablehnen (ATH)
-   │           Log: "rejected"
-   ▼
-Audio zugewiesen?
-   │
-   ▼
-Auflegen → Audio abspielen → Log: "accepted"
+Anruf (+CLIP) ─► Nummer normalisieren ─► aktiver Nutzer?
+                                           │ nein ─► ablehnen (oder klingeln lassen) · „Abgelehnt“
+                                           ▼ ja
+                                    Sperrzeit aktiv? ─► auflegen · „Sperrzeit“
+                                           ▼
+                                    Audio zugeordnet? ─► nein: auflegen · „Kein Audio“
+                                           ▼
+                        Modus „Ansage“: annehmen, Ansage, auflegen
+                        Modus „Auflegen“: direkt auflegen
+                                           ▼
+                        Ruhezeit? ─► „Ruhezeit“ (nichts abspielen)
+                                           ▼
+                        Audiodateien abspielen (Lautstärke, Wiederholungen) · „Abgespielt“
 ```
 
 ---
 
-## 🔧 Konfiguration
+## 🔧 Konfiguration auf dem Gerät
 
-### Setup-Assistent erneut ausführen
-
-```bash
-sudo bash /opt/callbox/scripts/reconfigure.sh
-```
-
-### Konfigurationsdatei direkt bearbeiten
-
-```bash
-sudo nano /opt/callbox/.env
-sudo systemctl restart callbox
-```
-
-### Wichtige Einstellungen
+In der `.env` stehen nur noch Hardware und Zugang:
 
 ```env
-CONNECTION_MODE=usb           # usb (UART-Jumper A) oder gpio (UART-Jumper B)
-MODEM_PORT=/dev/ttyUSB2       # SIM7600 Port (USB) oder /dev/serial0 (GPIO-UART)
-HOST_IP=192.168.1.100         # IP des Raspberry Pi
-ADMIN_USER=admin              # Web-Interface Benutzer
-ADMIN_PASS=sicheres-passwort  # Web-Interface Passwort
-REJECT_UNKNOWN=true           # Unbekannte Nummern ablehnen
-NUMBER_FORMAT=international   # international (+49...) oder national (0...)
-LOG_RETENTION_DAYS=30         # Protokoll-Aufbewahrung
-SYNC_SYSTEM_TIME_FROM_GNSS=true  # Pi-Systemzeit einmalig aus GNSS-Fix setzen
-STATUS_INTERVAL_SECONDS=15    # Wie oft Signal/GNSS/SIM-Status abgefragt werden
+CONNECTION_MODE="usb"          # usb (UART-Jumper A) oder gpio (Jumper B)
+MODEM_PORT="/dev/ttyUSB2"      # oder /dev/serial0; auch socket://host:port (ser2net)
+MODEM_DEVICE="/dev/ttyUSB2"    # wird automatisch gesetzt (aufgelöster Gerätepfad)
+AUDIO_DEVICE="default"         # Startwert, danach in der Web-Oberfläche wählbar
+ADMIN_USER="admin"             # Startwert, danach unter „System“ änderbar
+ADMIN_PASS="…"
+SECRET_KEY="…"
+WEB_PORT="3000"                # optional
 ```
 
-### Verbindungsart: USB vs. GPIO-UART
+Hardware neu einrichten: `sudo bash /opt/callbox/scripts/reconfigure.sh`
 
-Das SIM7600 kann auf zwei Arten mit dem Pi verbunden werden – die Wahl wird über den **UART-Jumper** auf dem HAT getroffen (Stellung A/B/C):
+### USB oder GPIO-UART
 
-| Jumper | Verbindungsart | Zusätzliches Kabel | Modem-Port |
-|---|---|---|---|
-| **A** | USB | Ja, Micro-USB-Kabel HAT → Pi | `/dev/ttyUSB0`–`ttyUSB3` |
-| **B** | GPIO-UART | Nein | `/dev/serial0` |
+| Jumper | Verbindung | Modem-Port |
+|---|---|---|
+| **A** | USB (Micro-USB-Kabel HAT → Pi) | `/dev/ttyUSB2` |
+| **B** | GPIO-UART | `/dev/serial0` |
 
-Bei **GPIO-UART** muss zusätzlich in `/boot/firmware/config.txt` Folgendes gesetzt sein:
-
-```ini
-enable_uart=1
-dtoverlay=disable-bt
-```
-
-und Bluetooth deaktiviert werden:
-
-```bash
-sudo systemctl disable hciuart
-sudo reboot
-```
-
-> **Hinweis (Pi 4):** Bluetooth ist fest mit dem vollwertigen UART verdrahtet. Ohne `disable-bt` zeigt `/dev/serial0` auf den langsameren Mini-UART, was zu instabiler Kommunikation führen kann.
+Für GPIO-UART in `/boot/firmware/config.txt` `enable_uart=1` und `dtoverlay=disable-bt` setzen, `sudo systemctl disable hciuart`, neu starten.
 
 ---
 
-## 📋 Nützliche Befehle
+## 📋 Befehle
 
 ```bash
-# Logs in Echtzeit
-docker compose -f /opt/callbox/docker-compose.yml logs -f
-
-# Nur Call-Engine Logs
-docker compose -f /opt/callbox/docker-compose.yml logs -f call-engine
-
-# System neu starten
-sudo systemctl restart callbox
-
-# System stoppen
-sudo systemctl stop callbox
-
-# Update auf neueste Version
-sudo bash /opt/callbox/scripts/update.sh
-
-# Setup erneut ausführen
-sudo bash /opt/callbox/scripts/reconfigure.sh
-
-# Container Status
-docker compose -f /opt/callbox/docker-compose.yml ps
+cd /opt/callbox
+docker compose ps                    # Status
+docker compose logs -f call-engine   # Anrufe live mitverfolgen
+sudo systemctl restart callbox       # Neustart
+sudo bash scripts/update.sh          # Update
 ```
 
 ---
 
-## 📁 Projektstruktur
+## 🧪 Testen ohne Hardware
+
+Ein Modem-Simulator ersetzt das SIM7600; der End-to-End-Test spielt über die echte Web-Schnittstelle alle Fälle durch (Login, Einstellungen, PIN, bekannte/unbekannte Anrufer, Ansage-/Auflegemodus, Sperrzeit, Ruhezeit, Testwiedergabe, Export, Passwortänderung):
+
+```bash
+docker compose -f tests/docker-compose.test.yml up -d --build
+python3 tests/e2e_test.py
+docker compose -f tests/docker-compose.test.yml down -v
+```
+
+Läuft auch automatisch in der GitHub-CI.
+
+Oberfläche entwickeln: `cd frontend && npm install && CALLBOX_API=http://<pi>:8000 npm run dev`
+(auf dem Pi ist das Backend nur lokal erreichbar – dafür z. B. per `ssh -L 8000:localhost:8000 pi@<pi>` tunneln).
+
+---
+
+## 📁 Aufbau
 
 ```
 callbox/
-├── install.sh              ← One-Click Installer
-├── docker-compose.yml      ← Container-Konfiguration
-├── .env                    ← Deine Einstellungen (nicht im Git)
-├── backend/                ← FastAPI REST-API
-│   ├── main.py             ← API-Routen
-│   ├── db.py               ← Datenbank-Funktionen
-│   ├── auth.py             ← JWT-Authentifizierung
-│   └── Dockerfile
-├── engine/                 ← SIM7600 Call-Engine
-│   ├── call_engine.py      ← Modem-Listener & Logik
-│   └── Dockerfile
-├── frontend/               ← React Web-Interface
-│   ├── src/App.js          ← Haupt-UI
-│   └── Dockerfile
-├── scripts/
-│   ├── setup_wizard.sh     ← Interaktiver Einrichtungsassistent
-│   ├── update.sh           ← Update-Script
-│   └── reconfigure.sh      ← Neukonfiguration
-├── audio/                  ← Audio-Dateien (runtime, nicht im Git)
-└── data/                   ← SQLite-Datenbank (runtime, nicht im Git)
+├── install.sh                 Installer
+├── docker-compose.yml         statisch, liest .env
+├── backend/                   FastAPI: REST-API, Einstellungen, Auth
+│   ├── main.py  db.py  auth.py
+│   └── settings_schema.py     alle Web-Einstellungen an einer Stelle
+├── engine/call_engine.py      Modem, Anrufe, Wiedergabe (sox)
+├── frontend/                  React + Vite, ausgeliefert über nginx (/api → Backend)
+├── scripts/                   Assistent, Update, Hotspot, lib.sh
+└── tests/                     Modem-Simulator, E2E-Test
 ```
 
 ---
 
 ## 🔒 Sicherheit
 
-- JWT-Token-basierte Authentifizierung
-- HTTPS: empfohlen über einen Reverse Proxy (z. B. Nginx + Let's Encrypt)
-- Für Fernzugriff: **VPN (WireGuard)** statt offener Portfreigabe empfohlen
-- `.env` wird nicht in Git versioniert (steht in `.gitignore`)
+- Passwort wird nach der ersten Änderung gehasht (PBKDF2) in der Datenbank gespeichert; Hinweis, solange das Standardpasswort aktiv ist
+- Backend nur lokal erreichbar, Zugriff ausschließlich über die Web-Oberfläche
+- Fehlt ein `SECRET_KEY`, wird ein zufälliger erzeugt und gespeichert
+- Für Fernzugriff VPN (z. B. WireGuard) statt Portfreigabe
 
 ---
 
 ## 🐛 Fehlerbehebung
 
-**Modem wird nicht erkannt:**
-```bash
-ls -la /dev/ttyUSB*
-# Falls leer: lsusb prüfen
-lsusb | grep -i sim
-```
-
-**Audio spielt nicht:**
-```bash
-# Test direkt auf dem Pi
-mpg123 /opt/callbox/audio/test.mp3
-# Soundkarte prüfen
-aplay -l
-```
-
-**Keine Rufnummernkennung:**
-- SIM-Karte muss CLIP (Calling Line Identification Presentation) unterstützen
-- Beim Mobilfunkanbieter ggf. aktivieren
-- Überprüfe `NUMBER_FORMAT` in `.env`
+- **„Engine offline“ in der Oberfläche:** `docker compose logs call-engine` – meist ist das Modem-Gerät nicht vorhanden (`ls -la /dev/ttyUSB*`, `lsusb`).
+- **Kein Ton:** unter *Audio* → „Auf Callbox“ testen; unter *Einstellungen → Wiedergabe* das richtige Ausgabegerät wählen.
+- **Keine Rufnummer erkannt:** SIM muss CLIP unterstützen; Landesvorwahl unter *Einstellungen → Rufnummern* prüfen.
+- **Installation bricht beim Build ab:** Ausgabe lesen; `docker compose version` muss v2 melden.
 
 ---
 
-## 📜 Lizenz
-
-MIT License – Freie Verwendung, auch kommerziell.
+MIT License

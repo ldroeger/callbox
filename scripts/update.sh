@@ -1,5 +1,6 @@
 #!/bin/bash
 # Callbox Update Script
+set -e
 
 INSTALL_DIR="/opt/callbox"
 
@@ -13,77 +14,64 @@ NC='\033[0m'
 log()  { echo -e "${GREEN}[✓]${NC} $1"; }
 info() { echo -e "${CYAN}[i]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
+fail() { echo -e "${RED}[✗]${NC} $1"; exit 1; }
 
 echo ""
 echo -e "${BOLD}${CYAN}  Callbox Update${NC}"
 echo ""
 
 if [ "$EUID" -ne 0 ]; then
-  echo -e "${RED}Bitte als root ausführen: sudo bash /opt/callbox/scripts/update.sh${NC}"
-  exit 1
+  fail "Bitte als root ausführen: sudo bash /opt/callbox/scripts/update.sh"
 fi
 
 cd "$INSTALL_DIR"
 
-# Backup config
-if [ -f .env ]; then
-  cp .env /tmp/callbox_env_backup
-  log "Konfiguration gesichert"
-fi
-
-# Pull latest – stash any local changes first so git pull never aborts.
-# docker-compose.yml is regenerated from .env after the pull anyway,
-# so discarding local changes to it is always safe.
+# .env und Daten liegen nicht im Git und bleiben unberührt.
+# Ältere Versionen haben docker-compose.yml generiert -> lokale Änderungen verwerfen.
 info "Lade aktuelle Version..."
+git checkout -- docker-compose.yml 2>/dev/null || true
 git stash --quiet 2>/dev/null || true
 git pull --quiet
 git stash drop --quiet 2>/dev/null || true
+log "Code aktualisiert: $(git log -1 --format='%h %s')"
 
-# Restore config
-if [ -f /tmp/callbox_env_backup ]; then
-  cp /tmp/callbox_env_backup .env
-  rm /tmp/callbox_env_backup
-  log "Konfiguration wiederhergestellt"
-fi
+# shellcheck disable=SC1091
+source "$INSTALL_DIR/scripts/lib.sh"
 
-# Migrate older .env files that don't quote their values yet (pre-fix
-# installs could break on values containing spaces, e.g. AUDIO_LABEL
-# "DAC Pro HAT" being parsed as a command). Quote any KEY=value line
-# that isn't already quoted, leaving comments and already-quoted lines
-# untouched.
+# Ältere .env-Dateien ohne Anführungszeichen migrieren
 if [ -f .env ] && grep -qE '^[A-Z_]+=[^"]' .env; then
-  info "Aktualisiere .env-Format (Werte werden in Anführungszeichen gesetzt)..."
+  info "Aktualisiere .env-Format..."
   TMP_ENV=$(mktemp)
   while IFS= read -r line; do
     if [[ "$line" =~ ^([A-Z_]+)=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"
       val="${BASH_REMATCH[2]}"
-      # Already quoted? Leave as-is.
-      if [[ "$val" == \"*\" ]]; then
-        echo "${key}=${val}"
-      else
-        echo "${key}=\"${val}\""
-      fi
+      if [[ "$val" == \"*\" ]]; then echo "${key}=${val}"; else echo "${key}=\"${val}\""; fi
     else
       echo "$line"
     fi
   done < .env > "$TMP_ENV"
   mv "$TMP_ENV" .env
   chmod 600 .env
-  log ".env-Format aktualisiert"
 fi
 
-# Rebuild & restart
-info "Baue neue Container..."
-source .env 2>/dev/null || true
-docker compose build --no-cache 2>&1 | grep -E "(Step|Successfully|ERROR)" || true
+ensure_docker || fail "Docker Compose v2 nicht verfügbar"
+write_modem_device "$INSTALL_DIR/.env"
+
+info "Baue Container (kann einige Minuten dauern)..."
+if ! docker compose build --pull; then
+  fail "Build fehlgeschlagen – die bisherige Version läuft weiter."
+fi
 
 info "Starte Dienste neu..."
-docker compose down
-docker compose up -d
+if ! docker compose up -d --remove-orphans; then
+  warn "Nicht alle Container konnten starten – meist fehlt das Modem-Gerät. Web-Oberfläche wird trotzdem gestartet."
+  docker compose up -d --no-deps backend frontend || true
+fi
+docker compose ps
 
 log "Update abgeschlossen!"
 echo ""
 IP=$(hostname -I | awk '{print $1}')
-echo -e "  Web-Interface: ${CYAN}http://${IP}:3000${NC}"
+echo -e "  Web-Oberfläche: ${CYAN}http://${IP}:${WEB_PORT:-3000}${NC}"
 echo ""
