@@ -2,7 +2,7 @@ name: Callbox CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "feature/**" ]
   pull_request:
     branches: [ main ]
 
@@ -14,14 +14,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install dependencies
-        run: |
-          pip install flake8
-          pip install -r backend/requirements.txt
-      - name: Lint backend
-        run: flake8 backend/ engine/ --max-line-length=120 --ignore=E501,W503
+      - run: pip install flake8
+      - name: Lint backend, engine, tests
+        run: flake8 backend/ engine/ tests/ --max-line-length=130 --ignore=E501,W503,E241,E731
 
-  lint-frontend:
+  build-frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,18 +28,40 @@ jobs:
       - name: Install & build frontend
         working-directory: frontend
         run: |
-          npm install
+          npm ci
           npm run build
 
-  validate-scripts:
+  shellcheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
-      - name: Lint shell scripts
+      - name: Shell-Skripte prüfen
         run: |
-          shellcheck install.sh || true
-          shellcheck scripts/setup_wizard.sh || true
-          shellcheck scripts/update.sh || true
-          shellcheck scripts/reconfigure.sh || true
+          sudo apt-get install -y shellcheck
+          for f in install.sh scripts/*.sh; do bash -n "$f"; done
+          shellcheck -S error install.sh scripts/*.sh
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [lint-python, build-frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test-Stack starten (Backend, Engine, nginx, Modem-Simulator)
+        run: docker compose -f tests/docker-compose.test.yml up -d --build
+      - name: End-to-End-Test
+        run: python3 tests/e2e_test.py
+      - name: Audio-Player in der Engine prüfen (sox mit MP3/WAV/OGG)
+        run: |
+          docker compose -f tests/docker-compose.test.yml exec -T call-engine sh -ec '
+            sox -n -r 22050 /tmp/t.wav synth 0.5 sine 440
+            sox /tmp/t.wav /tmp/t.ogg
+            sox -q -G /tmp/t.wav -n vol 0.80 channels 1 channels 2
+            sox -q -G /tmp/t.ogg -n vol 1.20 channels 2
+            sox -h | grep -qi "mp3" && echo "mp3-Unterstützung vorhanden"
+            echo SOX_OK'
+      - name: Logs bei Fehler
+        if: failure()
+        run: docker compose -f tests/docker-compose.test.yml logs --tail=200
+      - name: Aufräumen
+        if: always()
+        run: docker compose -f tests/docker-compose.test.yml down -v

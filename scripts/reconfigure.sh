@@ -1,5 +1,9 @@
 #!/bin/bash
-# Callbox Reconfigure – Setup-Wizard erneut ausführen
+# Callbox Reconfigure – Setup-Assistent erneut ausführen
+#
+# Hinweis: Verhalten, Wiedergabe, Ruhezeiten usw. werden in der
+# Web-Oberfläche unter „Einstellungen“ geändert. Dieses Skript ist nur
+# für Hardware/Zugang (Modem-Port, Audio-Gerät, Hotspot) nötig.
 
 INSTALL_DIR="/opt/callbox"
 
@@ -14,81 +18,17 @@ fi
 
 export INSTALL_DIR
 
-bash "${INSTALL_DIR}/scripts/setup_wizard.sh"
-source "${INSTALL_DIR}/.env"
+bash "${INSTALL_DIR}/scripts/setup_wizard.sh" || exit 1
 
-# Resolve symlinks (e.g. /dev/serial0 -> /dev/ttyAMA0) since Docker's
-# `devices:` mapping works more reliably against the real device node.
-RESOLVED_MODEM_PORT="${MODEM_PORT:-/dev/ttyUSB2}"
-if [ -L "$RESOLVED_MODEM_PORT" ]; then
-  RESOLVED_MODEM_PORT=$(readlink -f "$RESOLVED_MODEM_PORT")
-fi
-
-# Regenerate docker-compose with new values
-cat > "$INSTALL_DIR/docker-compose.yml" << COMPOSE
-version: "3.8"
-
-services:
-
-  backend:
-    build: ./backend
-    container_name: callbox-backend
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./data:/app/data
-      - ./audio:/app/audio
-      - ./.env:/opt/callbox/.env
-      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
-    devices:
-      - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
-    restart: always
-    environment:
-      - MODEM_PORT=${RESOLVED_MODEM_PORT}
-      - AUDIO_PATH=/app/audio
-      - DB_PATH=/app/data/callbox.db
-      - SECRET_KEY=${SECRET_KEY}
-      - ADMIN_USER=${ADMIN_USER}
-      - ADMIN_PASS=${ADMIN_PASS}
-      - HOTSPOT_SSID=${HOTSPOT_SSID:-}
-      - HOTSPOT_IP=${HOTSPOT_IP:-192.168.4.1}
-
-  call-engine:
-    build: ./engine
-    container_name: callbox-engine
-    devices:
-      - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
-    volumes:
-      - ./audio:/audio
-      - ./data:/data
-    cap_add:
-      - SYS_TIME
-    restart: always
-    environment:
-      - MODEM_PORT=${RESOLVED_MODEM_PORT}
-      - AUDIO_PATH=/audio
-      - DB_PATH=/data/callbox.db
-      - REJECT_UNKNOWN=${REJECT_UNKNOWN:-true}
-      - NUMBER_FORMAT=${NUMBER_FORMAT:-international}
-      - AUDIO_CHANNELS=${AUDIO_CHANNELS:-stereo}
-      - STATUS_INTERVAL_SECONDS=${STATUS_INTERVAL_SECONDS:-15}
-
-  frontend:
-    build:
-      context: ./frontend
-    container_name: callbox-frontend
-    ports:
-      - "3000:3000"
-    depends_on:
-      - backend
-    restart: always
-COMPOSE
+# shellcheck disable=SC1091
+source "${INSTALL_DIR}/scripts/lib.sh"
+write_modem_device "${INSTALL_DIR}/.env"
+apply_access_mode "${INSTALL_DIR}/.env"
 
 echo ""
 echo "Konfiguration angewendet. Starte Dienste neu..."
-cd "$INSTALL_DIR"
-docker compose down
-docker compose up -d --build
+cd "$INSTALL_DIR" || exit 1
+docker compose up -d --build --remove-orphans
 
 echo ""
 echo "✓ Neustart abgeschlossen."

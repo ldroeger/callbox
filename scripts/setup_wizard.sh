@@ -201,122 +201,130 @@ while true; do
 done
 log "Administrator-Konto: $ADMIN_USER"
 
-# ─── Step 5: WLAN Hotspot ────────────────────────────────────────────────────
+# ─── Step 5: Zugriff & Hotspot ───────────────────────────────────────────────
 
-step "5/6" "WLAN Fallback-Hotspot"
+step "5/6" "Zugriff & Hotspot"
 
 echo ""
-echo -e "  ${DIM}Der Pi startet automatisch einen WLAN-Hotspot wenn kein Netz"
-echo -e "  verfügbar ist. So ist das Web-Interface immer erreichbar.${NC}"
-echo ""
-read -p "  Hotspot einrichten? [J/n]: " OPT_HOTSPOT
+echo -e "  ${BOLD}Wie soll die Web-Oberfläche erreichbar sein?${NC}"
+echo -e "  ${CYAN}[1]${NC} Hotspot + LAN ${GREEN}(empfohlen)${NC}"
+echo -e "      ${DIM}Eigenes, verschlüsseltes WLAN der Callbox ist immer an (Zugang vor Ort),"
+echo -e "      zusätzlich über das LAN-Kabel erreichbar, wenn vorhanden. Alles andere gesperrt.${NC}"
+echo -e "  ${CYAN}[2]${NC} Nur über den Callbox-Hotspot"
+echo -e "      ${DIM}Aus dem LAN gesperrt – niemand im Schulnetz kann die Box bedienen.${NC}"
+echo -e "  ${CYAN}[3]${NC} Aus dem ganzen Netzwerk, Hotspot nur als Fallback"
+read -p "  Auswahl [1]: " OPT_ACCESS
+case "${OPT_ACCESS:-1}" in
+  2) ACCESS_MODE="hotspot" ;;
+  3) ACCESS_MODE="network" ;;
+  *) ACCESS_MODE="both" ;;
+esac
 
 HOTSPOT_ENABLED="false"
 HOTSPOT_SSID="Callbox"
-HOTSPOT_PASS="callbox123"
+HOTSPOT_PASS=""
 HOTSPOT_IP="192.168.4.1"
 HOTSPOT_CHANNEL="6"
+HOTSPOT_IF=""
+LOCK_SSH="false"
 
-if [[ ! "${OPT_HOTSPOT:-J}" =~ ^[nN]$ ]]; then
+WANT_HOTSPOT="J"
+if [ "$ACCESS_MODE" = "network" ]; then
+  echo ""
+  read -p "  Zusätzlich Fallback-Hotspot einrichten (startet nur ohne Netz)? [j/N]: " WANT_HOTSPOT
+  WANT_HOTSPOT="${WANT_HOTSPOT:-N}"
+fi
 
-  # Check if NetworkManager and wifi are available
-  if ! command -v nmcli &>/dev/null; then
-    warn "NetworkManager nicht gefunden – Hotspot wird übersprungen."
-    warn "Nachträglich einrichten: sudo bash /opt/callbox/scripts/setup_hotspot.sh"
+if [[ "$WANT_HOTSPOT" =~ ^[jJyY]$ ]]; then
+  HOTSPOT_IF=$(command -v nmcli >/dev/null 2>&1 && \
+    nmcli -t -f DEVICE,TYPE device 2>/dev/null | grep ":wifi$" | cut -d: -f1 | head -1)
+  if [ -z "$HOTSPOT_IF" ]; then
+    warn "Kein WLAN-Interface/NetworkManager gefunden – Hotspot nicht möglich."
+    if [ "$ACCESS_MODE" != "network" ]; then
+      warn "Zugriff bleibt deshalb auf 'Netzwerk' – bitte WLAN prüfen und reconfigure.sh erneut ausführen."
+      ACCESS_MODE="network"
+    fi
   else
-    WIFI_IF=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | grep ":wifi$" | cut -d: -f1 | head -1)
-    if [ -z "$WIFI_IF" ]; then
-      warn "Kein WLAN-Interface gefunden – Hotspot wird übersprungen."
-      warn "Nachträglich einrichten: sudo bash /opt/callbox/scripts/setup_hotspot.sh"
+    log "WLAN-Interface: $HOTSPOT_IF"
+    if [ "$ACCESS_MODE" != "network" ]; then
+      warn "Das WLAN ($HOTSPOT_IF) wird dauerhaft zum Hotspot. Netzwerk/Updates nur noch per LAN-Kabel."
+    fi
+
+    prompt "WLAN-Name (SSID):"
+    read -p "  Name [Callbox]: " INPUT_SSID
+    HOTSPOT_SSID="${INPUT_SSID:-Callbox}"
+
+    prompt "WLAN-Passwort (mind. 12 Zeichen, leer = zufällig erzeugen):"
+    while true; do
+      read -s -p "  Passwort: " INPUT_HPASS; echo ""
+      if [ -z "$INPUT_HPASS" ]; then
+        HOTSPOT_PASS=$(tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c 16)
+        info "Erzeugtes Passwort: ${BOLD}${HOTSPOT_PASS}${NC}  ${YELLOW}← notieren!${NC}"
+        break
+      fi
+      if [ ${#INPUT_HPASS} -ge 12 ]; then HOTSPOT_PASS="$INPUT_HPASS"; break; fi
+      warn "Mindestens 12 Zeichen"
+    done
+
+    prompt "Hotspot IP-Adresse:"
+    read -p "  IP [192.168.4.1]: " INPUT_HIP
+    HOTSPOT_IP="${INPUT_HIP:-192.168.4.1}"
+
+    prompt "WLAN-Kanal (1-13):"
+    read -p "  Kanal [6]: " INPUT_HCH
+    HOTSPOT_CHANNEL="${INPUT_HCH:-6}"
+
+    # shellcheck disable=SC1091
+    source "$(dirname "$0")/lib.sh"
+    if create_hotspot "$HOTSPOT_IF" "$HOTSPOT_SSID" "$HOTSPOT_PASS" "$HOTSPOT_IP" "$HOTSPOT_CHANNEL" "$ACCESS_MODE"; then
+      log "Hotspot eingerichtet: ${HOTSPOT_SSID} (${HOTSPOT_IP})"
+      HOTSPOT_ENABLED="true"
     else
-      log "WLAN-Interface: $WIFI_IF"
-      echo ""
+      warn "Hotspot konnte nicht erstellt werden"
+      [ "$ACCESS_MODE" != "network" ] && ACCESS_MODE="network" && warn "Zugriff bleibt auf 'Netzwerk'."
+    fi
 
-      prompt "Hotspot WLAN-Name (SSID):"
-      read -p "  Name [Callbox]: " INPUT_SSID
-      HOTSPOT_SSID="${INPUT_SSID:-Callbox}"
-
-      echo ""
-      prompt "Hotspot Passwort:"
-      echo -e "  ${DIM}(mind. 8 Zeichen, WPA2-Verschlüsselung)${NC}"
-      while true; do
-        read -s -p "  Passwort [callbox123]: " INPUT_HPASS
-        echo ""
-        HOTSPOT_PASS="${INPUT_HPASS:-callbox123}"
-        if [ ${#HOTSPOT_PASS} -ge 8 ]; then break
-        else warn "Passwort muss mind. 8 Zeichen haben"; fi
-      done
-
-      echo ""
-      prompt "Hotspot IP-Adresse:"
-      echo -e "  ${DIM}(Geräte bekommen automatisch IPs im gleichen Netz per DHCP)${NC}"
-      read -p "  IP [192.168.4.1]: " INPUT_HIP
-      HOTSPOT_IP="${INPUT_HIP:-192.168.4.1}"
-
-      echo ""
-      prompt "WLAN-Kanal:"
-      echo -e "  ${DIM}(1-13 für 2.4 GHz; Kanal 6 ist am wenigsten überfüllt)${NC}"
-      read -p "  Kanal [6]: " INPUT_HCH
-      HOTSPOT_CHANNEL="${INPUT_HCH:-6}"
-
-      # Create the NM hotspot profile
-      nmcli connection delete "Callbox-Hotspot" 2>/dev/null || true
-      nmcli connection add \
-        type wifi \
-        ifname "${WIFI_IF}" \
-        con-name "Callbox-Hotspot" \
-        autoconnect yes \
-        ssid "${HOTSPOT_SSID}" \
-        -- \
-        wifi.mode ap \
-        wifi.band bg \
-        wifi.channel "${HOTSPOT_CHANNEL}" \
-        wifi-sec.key-mgmt wpa-psk \
-        wifi-sec.psk "${HOTSPOT_PASS}" \
-        ipv4.method shared \
-        ipv4.addresses "${HOTSPOT_IP}/24" \
-        connection.autoconnect-priority -100 2>/dev/null \
-        && log "Hotspot-Verbindung erstellt: ${HOTSPOT_SSID}" \
-        || warn "Hotspot konnte nicht erstellt werden – nachträglich einrichten möglich"
-
-      # Install dispatcher for automatic fallback
+    if [ "$ACCESS_MODE" = "network" ] && [ "$HOTSPOT_ENABLED" = "true" ]; then
+      # Fallback: Hotspot nur, wenn kein anderes Netz aktiv ist
       mkdir -p /etc/NetworkManager/dispatcher.d/
       cat > /etc/NetworkManager/dispatcher.d/99-callbox-hotspot << 'DISPATCHER'
 #!/bin/bash
 HOTSPOT_CON="Callbox-Hotspot"
-INTERFACE="$1"
-EVENT="$2"
 HS_IF=$(nmcli -g GENERAL.DEVICES connection show "$HOTSPOT_CON" 2>/dev/null)
-[ "$INTERFACE" = "$HS_IF" ] && exit 0
-case "$EVENT" in
-  up)
-    nmcli connection show --active | grep -q "$HOTSPOT_CON" && \
-      nmcli connection down "$HOTSPOT_CON" 2>/dev/null && \
-      logger "[Callbox] Netz aktiv – Hotspot gestoppt"
-    ;;
+[ "$1" = "$HS_IF" ] && exit 0
+case "$2" in
+  up) nmcli connection show --active | grep -q "$HOTSPOT_CON" && nmcli connection down "$HOTSPOT_CON" ;;
   down|connectivity-change)
     sleep 5
-    ACTIVE=$(nmcli -t -f NAME connection show --active | grep -v "$HOTSPOT_CON" | wc -l)
-    [ "$ACTIVE" -eq 0 ] && nmcli connection up "$HOTSPOT_CON" 2>/dev/null && \
-      logger "[Callbox] Kein Netz – Hotspot gestartet"
-    ;;
+    [ "$(nmcli -t -f NAME connection show --active | grep -vc "$HOTSPOT_CON")" -eq 0 ] && \
+      nmcli connection up "$HOTSPOT_CON" ;;
 esac
 DISPATCHER
       chmod +x /etc/NetworkManager/dispatcher.d/99-callbox-hotspot
-      systemctl reload NetworkManager 2>/dev/null || true
-      log "Automatischer Fallback eingerichtet"
+      log "Fallback-Modus: Hotspot startet nur ohne Netzwerk"
+    fi
 
-      HOTSPOT_ENABLED="true"
-
+    if [ "$ACCESS_MODE" != "network" ]; then
       echo ""
-      echo -e "  ${DIM}Hotspot startet automatisch wenn kein Netz vorhanden ist.${NC}"
-      echo -e "  ${DIM}Manuell: nmcli connection up Callbox-Hotspot${NC}"
+      if [ "$ACCESS_MODE" = "hotspot" ]; then
+        echo -e "  ${BOLD}SSH ebenfalls nur über den Hotspot erlauben?${NC}"
+        echo -e "  ${DIM}Sonst kann jeder mit SSH-Zugang im LAN die Box abschalten."
+      else
+        echo -e "  ${BOLD}SSH ebenfalls nur über Hotspot und LAN erlauben?${NC}"
+        echo -e "  ${DIM}Sperrt SSH über alle anderen Wege (z. B. mobile Daten)."
+      fi
+      echo -e "  Laufende SSH-Sitzungen bleiben bestehen; Bildschirm/Tastatur am Pi gehen immer.${NC}"
+      read -p "  SSH sperren? [J/n]: " OPT_SSH
+      [[ "${OPT_SSH:-J}" =~ ^[nN]$ ]] || LOCK_SSH="true"
     fi
   fi
-else
-  info "Hotspot übersprungen. Nachträglich: sudo bash /opt/callbox/scripts/setup_hotspot.sh"
 fi
-
+case "$ACCESS_MODE" in
+  both)    ACCESS_LABEL="Hotspot ${HOTSPOT_SSID} + LAN" ;;
+  hotspot) ACCESS_LABEL="nur Hotspot ${HOTSPOT_SSID}" ;;
+  *)       ACCESS_LABEL="ganzes Netzwerk" ;;
+esac
+log "Zugriff: ${ACCESS_LABEL}"
 # ─── Step 6: Erweiterte Optionen ─────────────────────────────────────────────
 
 step "6/6" "Erweiterte Optionen"
@@ -360,7 +368,8 @@ echo -e "  ${DIM}Modem-Port:${NC}          ${CYAN}${MODEM_PORT}${NC}"
 echo -e "  ${DIM}Audio-Gerät:${NC}         ${CYAN}${AUDIO_LABEL}${NC}"
 echo -e "  ${DIM}Audio-Kanal:${NC}         ${CYAN}${AUDIO_CHANNELS_LABEL}${NC}"
 echo -e "  ${DIM}Admin-User:${NC}          ${CYAN}${ADMIN_USER}${NC}"
-echo -e "  ${DIM}Hotspot:${NC}             ${CYAN}$([ "$HOTSPOT_ENABLED" = "true" ] && echo "${HOTSPOT_SSID} (${HOTSPOT_IP})" || echo "nicht eingerichtet")${NC}"
+echo -e "  ${DIM}Zugriff:${NC}             ${CYAN}${ACCESS_LABEL}${NC}"
+echo -e "  ${DIM}SSH eingeschränkt:${NC}   ${CYAN}${LOCK_SSH}${NC}"
 echo -e "  ${DIM}Unbekannte ablehnen:${NC} ${CYAN}${REJECT_UNKNOWN}${NC}"
 echo -e "  ${DIM}Log-Aufbewahrung:${NC}    ${CYAN}${LOG_RETENTION} Tage${NC}"
 echo -e "  ${DIM}Rufnummernformat:${NC}    ${CYAN}${NUMBER_FMT}${NC}"
@@ -401,6 +410,11 @@ HOTSPOT_SSID="${HOTSPOT_SSID}"
 HOTSPOT_PASS="${HOTSPOT_PASS}"
 HOTSPOT_IP="${HOTSPOT_IP}"
 HOTSPOT_CHANNEL="${HOTSPOT_CHANNEL}"
+HOTSPOT_IF="${HOTSPOT_IF}"
+
+# both = Hotspot (immer an) + LAN, hotspot = nur Hotspot, network = ganzes Netz
+ACCESS_MODE="${ACCESS_MODE}"
+LOCK_SSH="${LOCK_SSH}"
 ENV
 
 chmod 600 "${INSTALL_DIR}/.env"

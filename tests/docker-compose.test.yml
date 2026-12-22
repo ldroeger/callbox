@@ -1,0 +1,52 @@
+# Komplettes System ohne Hardware testen:
+#   docker compose -f tests/docker-compose.test.yml up -d --build
+#   python tests/e2e_test.py
+#   docker compose -f tests/docker-compose.test.yml down -v
+#
+# Statt des echten SIM7600 läuft ein Simulator; statt Soundkarte gibt es keine
+# Ausgabe (die Wiedergabe wird über Logs/Status geprüft).
+
+name: callbox-test
+
+services:
+  modem-sim:
+    image: python:3.11-slim
+    command: ["python", "-u", "/sim/modem_sim.py"]
+    volumes:
+      - ./modem_sim.py:/sim/modem_sim.py:ro
+    ports:
+      - "17001:7001"
+
+  backend:
+    build: ../backend
+    environment:
+      AUDIO_PATH: /app/audio
+      DB_PATH: /app/data/callbox.db
+      ADMIN_USER: admin
+      ADMIN_PASS: admin123
+      REJECT_UNKNOWN: "true"
+      AUDIO_CHANNELS: mono
+    volumes:
+      - data:/app/data
+      - audio:/app/audio
+
+  call-engine:
+    build: ../engine
+    environment:
+      MODEM_PORT: socket://modem-sim:7000
+      AUDIO_PATH: /audio
+      DB_PATH: /data/callbox.db
+    volumes:
+      - data:/data
+      - audio:/audio
+    depends_on: [backend, modem-sim]
+
+  frontend:
+    build: ../frontend
+    ports:
+      - "13000:3000"
+    depends_on: [backend]
+
+volumes:
+  data:
+  audio:

@@ -15,7 +15,7 @@ set -e
 # indefinitely with no output at all. To make the one-liner work reliably
 # in every case, detect that situation and re-exec this same script from a
 # real file on disk instead - the safe, recommended way to run it anyway.
-if [ ! -t 0 ]; then
+if [ ! -t 0 ] && [ ! -f "$0" ]; then
   if [ -e /dev/tty ]; then
     SELF_COPY="/tmp/.callbox_install_$$.sh"
     cat > "$SELF_COPY"
@@ -31,7 +31,9 @@ if [ ! -t 0 ]; then
 fi
 
 REPO="https://github.com/ldroeger/callbox"
-REPO_RAW="https://raw.githubusercontent.com/ldroeger/callbox/main"
+# Zum Testen eines anderen Branches: sudo CALLBOX_BRANCH=<name> bash install.sh
+BRANCH="${CALLBOX_BRANCH:-main}"
+REPO_RAW="https://raw.githubusercontent.com/ldroeger/callbox/${BRANCH}"
 INSTALL_DIR="/opt/callbox"
 SERVICE_USER="${SUDO_USER:-pi}"
 
@@ -53,7 +55,7 @@ section() { echo -e "\n${BOLD}${CYAN}━━━ $1 ━━━━━━━━━━
 
 # ─── Banner ───────────────────────────────────────────────────────────────────
 
-clear
+clear 2>/dev/null || true
 echo -e "${CYAN}"
 cat << 'BANNER'
   ██████╗ █████╗ ██╗     ██╗     ██████╗  ██████╗ ██╗  ██╗
@@ -88,17 +90,24 @@ section "Schritt 1/6: System vorbereiten"
 
 apt-get update -qq
 apt-get install -y -qq \
-  git curl wget unzip \
-  docker.io docker-compose \
-  mpg123 alsa-utils \
+  git curl wget unzip ca-certificates \
+  alsa-utils \
   avahi-daemon avahi-utils \
   2>/dev/null
 
 systemctl enable avahi-daemon --quiet 2>/dev/null || true
 systemctl start avahi-daemon 2>/dev/null || true
 
-systemctl enable docker --quiet
-systemctl start docker
+# Docker + Compose v2 (offizielles Paket). Die Hilfsfunktion wird direkt
+# aus dem Repository geladen, da es zu diesem Zeitpunkt noch nicht geklont ist.
+if [ -f "$INSTALL_DIR/scripts/lib.sh" ]; then
+  # shellcheck disable=SC1091
+  source "$INSTALL_DIR/scripts/lib.sh"
+else
+  # shellcheck disable=SC1090
+  source <(curl -fsSL "${REPO_RAW}/scripts/lib.sh")
+fi
+ensure_docker || error "Docker konnte nicht installiert werden"
 
 if id "$SERVICE_USER" &>/dev/null; then
   usermod -aG docker "$SERVICE_USER" 2>/dev/null || true
@@ -117,10 +126,14 @@ if [ -d "$INSTALL_DIR" ]; then
   if [ -f "$INSTALL_DIR/.env" ]; then
     cp "$INSTALL_DIR/.env" /tmp/callbox_env_backup
   fi
-  git pull --quiet
-  log "Repository aktualisiert"
+  # docker-compose.yml wurde von älteren Versionen generiert -> lokale Änderungen verwerfen
+  git checkout -- docker-compose.yml 2>/dev/null || true
+  git fetch --quiet origin "$BRANCH"
+  git checkout --quiet "$BRANCH" 2>/dev/null || git checkout --quiet -b "$BRANCH" "origin/$BRANCH"
+  git pull --quiet origin "$BRANCH"
+  log "Repository aktualisiert (${BRANCH})"
 else
-  git clone --quiet "$REPO" "$INSTALL_DIR"
+  git clone --quiet --branch "$BRANCH" "$REPO" "$INSTALL_DIR"
   log "Repository geklont nach $INSTALL_DIR"
 fi
 
@@ -182,80 +195,26 @@ if [ "${SKIP_WIZARD:-false}" != "true" ]; then
   source "$INSTALL_DIR/.env"
 fi
 
-# ─── Step 4: Docker Compose generieren ───────────────────────────────────────
+# ─── Step 4: Konfiguration anwenden ──────────────────────────────────────────
 
 section "Schritt 4/6: Konfiguration anwenden"
 
-# Resolve symlinks (e.g. /dev/serial0 -> /dev/ttyAMA0) since Docker's
-# `devices:` mapping works more reliably against the real device node.
-RESOLVED_MODEM_PORT="${MODEM_PORT:-/dev/ttyUSB2}"
-if [ -L "$RESOLVED_MODEM_PORT" ]; then
-  REAL_PORT=$(readlink -f "$RESOLVED_MODEM_PORT")
-  info "Löse Symlink auf: ${RESOLVED_MODEM_PORT} → ${REAL_PORT}"
-  RESOLVED_MODEM_PORT="$REAL_PORT"
+# Modem-Gerät (Symlinks aufgelöst) in die .env schreiben – docker-compose.yml
+# ist statisch und liest alle Werte aus der .env.
+# shellcheck disable=SC1091
+source "$INSTALL_DIR/scripts/lib.sh"
+write_modem_device "$INSTALL_DIR/.env"
+# shellcheck disable=SC1091
+source "$INSTALL_DIR/.env"
+log "Modem-Gerät: ${MODEM_DEVICE}"
+apply_access_mode "$INSTALL_DIR/.env"
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  log "Zugriff nur über Hotspot ${HOTSPOT_SSID} (Firewall aktiv)"
+elif [ "${ACCESS_MODE:-network}" = "both" ]; then
+  log "Zugriff über Hotspot ${HOTSPOT_SSID} und LAN (Firewall aktiv)"
+else
+  warn "Web-Oberfläche ist aus dem ganzen Netzwerk erreichbar (ACCESS_MODE=network)"
 fi
-
-# Inject env vars into docker-compose
-cat > "$INSTALL_DIR/docker-compose.yml" << COMPOSE
-version: "3.8"
-
-services:
-
-  backend:
-    build: ./backend
-    container_name: callbox-backend
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./data:/app/data
-      - ./audio:/app/audio
-      - ./.env:/opt/callbox/.env
-      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
-    devices:
-      - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
-    restart: always
-    environment:
-      - MODEM_PORT=${RESOLVED_MODEM_PORT}
-      - AUDIO_PATH=/app/audio
-      - DB_PATH=/app/data/callbox.db
-      - SECRET_KEY=${SECRET_KEY}
-      - ADMIN_USER=${ADMIN_USER}
-      - ADMIN_PASS=${ADMIN_PASS}
-      - HOTSPOT_SSID=${HOTSPOT_SSID:-}
-      - HOTSPOT_IP=${HOTSPOT_IP:-192.168.4.1}
-
-  call-engine:
-    build: ./engine
-    container_name: callbox-engine
-    devices:
-      - "${RESOLVED_MODEM_PORT}:${RESOLVED_MODEM_PORT}"
-    volumes:
-      - ./audio:/audio
-      - ./data:/data
-    cap_add:
-      - SYS_TIME
-    restart: always
-    environment:
-      - MODEM_PORT=${RESOLVED_MODEM_PORT}
-      - AUDIO_PATH=/audio
-      - DB_PATH=/data/callbox.db
-      - REJECT_UNKNOWN=${REJECT_UNKNOWN:-true}
-      - NUMBER_FORMAT=${NUMBER_FORMAT:-international}
-      - AUDIO_CHANNELS=${AUDIO_CHANNELS:-stereo}
-      - STATUS_INTERVAL_SECONDS=${STATUS_INTERVAL_SECONDS:-15}
-
-  frontend:
-    build:
-      context: ./frontend
-    container_name: callbox-frontend
-    ports:
-      - "3000:3000"
-    depends_on:
-      - backend
-    restart: always
-COMPOSE
-
-log "docker-compose.yml generiert"
 
 # ─── Step 5: Docker Build & Start ─────────────────────────────────────────────
 
@@ -264,8 +223,24 @@ info "Das dauert beim ersten Mal 5–10 Minuten..."
 
 cd "$INSTALL_DIR"
 docker compose down --remove-orphans 2>/dev/null || true
-docker compose build --no-cache 2>&1 | grep -E "(Step|Successfully|ERROR)" || true
-docker compose up -d
+if ! docker compose build --pull; then
+  error "Container konnten nicht gebaut werden (Ausgabe oben prüfen)"
+fi
+if ! docker compose up -d --remove-orphans; then
+  warn "Nicht alle Container konnten starten – meist fehlt das Modem-Gerät (${MODEM_DEVICE})."
+  docker compose up -d --no-deps backend frontend || true
+fi
+
+# Kurz prüfen, ob die Web-Oberfläche antwortet
+for i in $(seq 1 30); do
+  if curl -fs "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
+    log "Web-Oberfläche antwortet"
+    break
+  fi
+  [ "$i" = 30 ] && warn "Web-Oberfläche antwortet noch nicht – Logs: docker compose -f ${INSTALL_DIR}/docker-compose.yml logs"
+  sleep 2
+done
+docker compose ps
 
 log "Container gestartet"
 
@@ -281,11 +256,11 @@ After=docker.service network-online.target
 
 [Service]
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=/usr/bin/docker compose up
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
 ExecStop=/usr/bin/docker compose down
-Restart=on-failure
-RestartSec=10
-TimeoutStartSec=120
+TimeoutStartSec=300
 StandardOutput=journal
 User=root
 
@@ -301,6 +276,9 @@ log "Autostart aktiv (startet nach jedem Neustart)"
 # ─── Done ─────────────────────────────────────────────────────────────────────
 
 IP=$(hostname -I | awk '{print $1}')
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  IP="${HOTSPOT_IP}"
+fi
 
 echo ""
 echo -e "${GREEN}${BOLD}"
@@ -309,6 +287,9 @@ echo "║        INSTALLATION ERFOLGREICH ABGESCHLOSSEN ✓      ║"
 echo "╠══════════════════════════════════════════════════════╣"
 echo "║                                                      ║"
 echo -e "║  🌐 Web-Oberfläche:  ${CYAN}http://${IP}:3000${GREEN}${BOLD}           ║"
+if [ "${ACCESS_MODE:-network}" = "hotspot" ]; then
+  echo -e "║  📶 Nur über WLAN:   ${CYAN}${HOTSPOT_SSID}${GREEN}${BOLD}"
+fi
 echo "║                                                      ║"
 echo -e "║  👤 Benutzer:        ${CYAN}${ADMIN_USER}${GREEN}${BOLD}"
 printf  "║  🔑 Passwort:        %-37s║\n" "${ADMIN_PASS}"
@@ -317,7 +298,7 @@ echo -e "║  📡 Modem-Port:      ${CYAN}${MODEM_PORT}${GREEN}${BOLD}"
 echo "║                                                      ║"
 echo "╠══════════════════════════════════════════════════════╣"
 echo "║  Befehle:                                            ║"
-echo "║    Logs:     docker compose -C /opt/callbox logs -f  ║"
+echo "║    Logs:     cd /opt/callbox && docker compose logs -f║"
 echo "║    Neustart: sudo systemctl restart callbox          ║"
 echo "║    Update:   sudo bash /opt/callbox/scripts/update.sh║"
 echo "╚══════════════════════════════════════════════════════╝"
