@@ -107,7 +107,6 @@ def build(user, system, engine, days=90):
             · Signal {e(modem.get('signal_percent'))} %</dd>
         <dt>Call-Engine</dt><dd>{'läuft' if engine.get('alive') else '<b class="bad">nicht erreichbar</b>'}
             (gestartet {dt(engine.get('started_at'))})</dd>
-        <dt>Telefonansage</dt><dd>{'vorhanden' if system.get('announcement') else 'keine'}</dd>
       </dl>"""))
 
     rows = []

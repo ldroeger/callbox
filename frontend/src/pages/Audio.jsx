@@ -42,7 +42,6 @@ function usePreview() {
 export default function Audio({ status }) {
   const { toast, confirm } = useUi();
   const audio = useLoad(() => api.get("/audio"), []);
-  const ann = useLoad(() => api.get("/announcement"), []);
   const preview = usePreview();
   const [upload, setUpload] = useState(false);
   const [rename, setRename] = useState(null);
@@ -65,7 +64,6 @@ export default function Audio({ status }) {
 
   return (
     <>
-      <AnnouncementCard ann={ann} preview={preview} playOnDevice={playOnDevice} />
 
       <Card flush title="Audiodateien für den Lautsprecher" icon="speaker"
         desc="Diese Dateien spielt die Callbox lokal ab, wenn ein zugeordneter Nutzer anruft."
@@ -107,55 +105,6 @@ export default function Audio({ status }) {
       {upload && <UploadDialog onClose={() => setUpload(false)} onDone={() => { setUpload(false); audio.reload(); }} />}
       {rename && <RenameDialog item={rename} onClose={() => setRename(null)} onDone={() => { setRename(null); audio.reload(); }} />}
     </>
-  );
-}
-
-function AnnouncementCard({ ann, preview, playOnDevice }) {
-  const { toast, confirm } = useUi();
-  const inputRef = useRef(null);
-  const [busy, setBusy] = useState(false);
-  const a = ann.data;
-
-  const upload = async (file) => {
-    if (!file) return;
-    setBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      await api.post("/announcement", fd);
-      toast("Ansage gespeichert");
-      ann.reload();
-    } catch (e) { toast(e.message, "bad"); } finally {
-      setBusy(false);
-      inputRef.current.value = "";
-    }
-  };
-
-  const remove = async () => {
-    if (!await confirm({ title: "Ansage löschen?", text: "Anrufer hören danach nur noch kurz Stille.", confirmLabel: "Löschen", danger: true })) return;
-    await api.del("/announcement");
-    toast("Ansage gelöscht");
-    ann.reload();
-  };
-
-  return (
-    <Card title="Telefonansage" icon="phone"
-      desc="Wird dem Anrufer in der Leitung vorgespielt, bevor aufgelegt wird – z. B. „Ihre Anfrage wurde registriert.“ Nur aktiv im Modus „Annehmen, Ansage abspielen“."
-      actions={a?.exists ? <Badge tone="ok" dot>vorhanden</Badge> : <Badge tone="mute">keine Ansage</Badge>}>
-      <div className="row">
-        <input ref={inputRef} type="file" accept=".mp3,.wav,.ogg" hidden onChange={(e) => upload(e.target.files[0])} />
-        <Button icon="upload" loading={busy} onClick={() => inputRef.current.click()}>
-          {a?.exists ? "Ersetzen" : "Ansage hochladen"}
-        </Button>
-        {a?.exists && <>
-          <Button variant="ghost" icon={preview.playing === "ann" ? "stop" : "headphones"}
-            onClick={() => preview.play("ann", "/announcement/file")}>{preview.playing === "ann" ? "Stopp" : "Anhören"}</Button>
-          <Button variant="ghost" icon="play" onClick={() => playOnDevice("/announcement/play", "Ansage")}>Auf Callbox</Button>
-          <Button variant="ghost" icon="trash" onClick={remove}>Löschen</Button>
-          <span className="dim small">{a.filename} · {fmtBytes(a.size)} · {fmtDateTime(a.updated_at)}</span>
-        </>}
-      </div>
-    </Card>
   );
 }
 

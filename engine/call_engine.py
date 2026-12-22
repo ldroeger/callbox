@@ -663,7 +663,8 @@ def process_call(phone):
     if s["answer_mode"] == "announce":
         log("CALL", f"Angenommen – {user['name']}")
         modem_answer()
-        play_announcement(s)
+        # Ins Telefon spielen kann das Modem keine Datei – nur Leitung kurz halten
+        time.sleep(float(s["announcement_hold_sec"]))
     modem_hangup()
 
     _last_trigger[key] = time.time()

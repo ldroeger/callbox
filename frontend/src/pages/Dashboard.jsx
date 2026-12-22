@@ -24,7 +24,6 @@ export default function Dashboard({ status, go }) {
     { done: s.users > 0, text: "Nutzer mit Telefonnummer anlegen", page: "users" },
     { done: s.audio_files > 0, text: "Audiodatei hochladen", page: "audio" },
     { done: s.users > 0 && s.unassigned_users === 0, text: "Jedem Nutzer eine Audiodatei zuordnen", page: "matrix" },
-    { done: s.announcement, text: "Telefonansage hochladen (optional)", page: "audio" },
   ];
   const openSteps = setup?.filter((x) => !x.done) || [];
 

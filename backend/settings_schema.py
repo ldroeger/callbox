@@ -33,11 +33,12 @@ SCHEMA = [
         "key": "answer_mode", "group": "calls", "type": "select", "default": "announce",
         "label": "Verhalten bei bekannten Anrufern",
         "options": [
-            {"value": "announce", "label": "Annehmen, Ansage abspielen, auflegen"},
+            {"value": "announce", "label": "Annehmen, kurz halten, auflegen"},
             {"value": "hangup",   "label": "Nicht annehmen, direkt auflegen (kostenlos für Anrufer)"},
         ],
-        "help": "Bei „Direkt auflegen“ entsteht für den Anrufer keine Verbindung und keine Kosten. "
-                "Die zugewiesene Audiodatei wird in beiden Fällen lokal abgespielt.",
+        "help": "Bei „Annehmen“ merkt der Anrufer an der zustande gekommenen Verbindung, dass die Box reagiert hat. "
+                "Bei „Direkt auflegen“ entsteht keine Verbindung und keine Kosten. "
+                "Die Durchsage läuft in beiden Fällen über die Lautsprecher vor Ort.",
     },
     {
         "key": "answer_delay_sec", "group": "calls", "type": "number", "default": 0,
@@ -49,8 +50,8 @@ SCHEMA = [
         "key": "announcement_hold_sec", "group": "calls", "type": "number", "default": 4,
         "env": "ANNOUNCEMENT_DURATION_SEC",
         "min": 0, "max": 30, "step": 0.5, "unit": "s",
-        "label": "Haltezeit ohne Ansage",
-        "help": "Wie lange die Leitung offen bleibt, wenn keine Ansagedatei hochgeladen ist.",
+        "label": "Haltezeit nach dem Annehmen",
+        "help": "Wie lange die Leitung offen bleibt, bevor die Box auflegt.",
     },
     {
         "key": "caller_cooldown_sec", "group": "calls", "type": "number", "default": 0,
